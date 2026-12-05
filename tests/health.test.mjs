@@ -6,8 +6,8 @@ import { decodeCard, verifyCard, deflateRaw } from '../web/src/health/shc.mjs';
 import { readZip } from '../web/src/health/zip.mjs';
 import { parseXml } from '../web/src/health/xml.mjs';
 import { parseTranscript, highlights, followUpDate } from '../web/src/health/transcript.mjs';
-import { presetById, proposal } from '../web/src/health/presets.mjs';
-import { suggestSensitive, recordTitle, recordDate } from '../web/src/health/model.mjs';
+import { PRESETS, presetById, proposal } from '../web/src/health/presets.mjs';
+import { SENSITIVE, suggestSensitive, recordTitle, recordDate } from '../web/src/health/model.mjs';
 import { sealShare, openShare, shareUrl, parseShareUrl, shareCode, parseShareCode, cleanRecord, PinRequired } from '../web/src/share/package.mjs';
 import { b64url, utf8, concat } from '../web/src/lib/bytes.mjs';
 
@@ -161,11 +161,18 @@ test('presets never preselect private records; sensitivity is suggested from wor
     { rid: '2', kind: 'medication', data: { name: 'Sertraline', status: 'active', sensitive: ['mental'] } },
     { rid: '3', kind: 'result', data: { test: 'BRCA1 genetic test', date: '2026-01-01', sensitive: ['genetic'] } },
     { rid: '4', kind: 'medication', data: { name: 'Apixaban', status: 'active' } },
+    { rid: '5', kind: 'condition', data: { name: 'Opioid use disorder', sensitive: ['substance'] } },
+    { rid: '6', kind: 'allergy', data: { substance: 'Sildenafil', sensitive: ['sexual'] } },
+    { rid: '7', kind: 'immunization', data: { vaccine: 'HPV', sensitive: ['hiv'] } },
+    { rid: '8', kind: 'document', data: { title: 'Prenatal ultrasound', type: 'Imaging', sensitive: ['reproductive'] } },
   ];
   const space = { list: () => records };
-  for (const id of ['dentist', 'primary', 'urgent', 'specialist']) {
-    const chosen = proposal(space, presetById(id)).filter((x) => x.selected).map((x) => x.r.rid);
-    assert.ok(!chosen.includes('2') && !chosen.includes('3'), `${id} preselected a private record`);
+  const priv = records.filter((r) => r.data.sensitive);
+  assert.deepEqual(priv.flatMap((r) => r.data.sensitive).sort(), Object.keys(SENSITIVE).sort(), 'every private category is covered');
+  for (const r of priv) assert.ok(PRESETS.some((p) => p.pick(r)), `some preset would pick ${r.kind} ${r.rid} if it were not private`);
+  for (const preset of PRESETS) {
+    const chosen = proposal(space, preset).filter((x) => x.selected).map((x) => x.r);
+    assert.ok(!chosen.some((r) => r.data.sensitive), `${preset.id} preselected a private record`);
   }
   assert.deepEqual(proposal(space, presetById('dentist')).filter((x) => x.selected).map((x) => x.r.rid), ['1', '4']);
   assert.deepEqual(proposal(space, presetById('insurer')).filter((x) => x.selected), []);

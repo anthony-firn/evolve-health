@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Unit and integration tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test
+
+  wasm:
+    name: Argon2id crate and WebAssembly build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust stable with the wasm32 target
+        id: rust
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown --no-self-update
+          rustup default stable
+          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            crates/argon2-wasm/target
+          key: cargo-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/argon2-wasm/Cargo.lock') }}
+      - name: Rust tests (RFC 9106 vector)
+        working-directory: crates/argon2-wasm
+        run: cargo test --release --locked
+      - name: Build the WebAssembly module
+        working-directory: crates/argon2-wasm
+        run: cargo build --release --locked --target wasm32-unknown-unknown
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Run the crypto tests against the fresh build instead of the committed one
+        run: |
+          cp crates/argon2-wasm/target/wasm32-unknown-unknown/release/evolve_health_argon2.wasm web/src/lib/argon2.wasm
+          node --test tests/core.test.mjs tests/crypto.test.mjs
+
+  docker:
+    name: Sync-node Docker image (build only, not pushed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --pull -t evolve-health:ci .
+      - name: Start the image and check it serves the API and the app
+        run: |
+          docker run -d --name eh -p 127.0.0.1:8787:8787 evolve-health:ci
+          for _ in $(seq 30); do curl -fsS http://127.0.0.1:8787/v1/info >/dev/null 2>&1 && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8787/v1/info
+          curl -fsS http://127.0.0.1:8787/ | grep -q '<title>Evolve Health</title>'
+      - if: failure()
+        run: docker logs eh
+
+  e2e:
+    name: Browser end-to-end (Chrome)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      # The test drives the runner's preinstalled Google Chrome, so no browser download is needed.
+      - run: python -m pip install playwright==1.65.3
+      - run: python tests/browser_test.py
