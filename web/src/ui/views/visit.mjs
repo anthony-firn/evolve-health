@@ -159,7 +159,7 @@ export async function visitDetail(app, space, r) {
       },
     };
     players.push(p);
-    box.append(button(`Play recording${d.recordings.length > 1 ? ` ${i + 1}` : ''} (${fmtClock(rec.duration)})`, async () => { try { await p.load(); p.audio.play(); } catch (err) { toast(err.message, 'error'); } }, { iconName: 'play' }));
+    box.append(button(`Play recording${d.recordings.length > 1 ? ` ${i + 1}` : ''} (${fmtClock(rec.duration)})`, async () => { try { await p.load(); p.audio.play().catch(() => {}); } catch (err) { toast(err.message, 'error'); } }, { iconName: 'play' }));
     blocks.push(h('section.panel.recording', h('h2', icon('mic'), ` Recording${d.recordings.length > 1 ? ` ${i + 1}` : ''}`),
       h('p.muted', `${fmtClock(rec.duration)} · recorded ${new Date(rec.at).toLocaleString()} · ${rec.consent ? 'consent confirmed' : 'consent not recorded'}`),
       box,
