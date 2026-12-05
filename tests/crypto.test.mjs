@@ -14,7 +14,7 @@ test('AES-256-GCM: round trip; the key, the context and every byte are checked',
   assert.notDeepEqual(await seal(key, 'Penicillin: hives', 'record|a'), sealed, 'a fresh IV every time');
   await assert.rejects(open(key, sealed, 'record|b'), DecryptError);
   await assert.rejects(open(await aesKey(randomBytes(32)), sealed, 'record|a'), DecryptError);
-  for (const i of [0, 12, sealed.length - 1]) { // IV, ciphertext, tag
+  for (let i = 0; i < sealed.length; i++) { // IV, ciphertext, tag
     const bad = sealed.slice(); bad[i] ^= 1;
     await assert.rejects(open(key, bad, 'record|a'), DecryptError, `byte ${i}`);
   }
@@ -29,7 +29,7 @@ test('padding: sizes fall into buckets, round trip, and a forged length is refus
     assert.deepEqual(unpad(padded), data);
   }
   const forged = pad(utf8('x'));
-  new DataView(forged.buffer).setUint32(0, forged.length);
+  new DataView(forged.buffer).setUint32(0, forged.length - 3); // one past the largest valid length
   assert.throws(() => unpad(forged), /Invalid padding/);
 });
 
@@ -41,14 +41,18 @@ test('X25519 key wrapping opens only for the recipient and only in the same cont
   assert.equal(fromUtf8(await unbox(aliceKey, alice.pub, box, 'grant|space-1|alice')), 'profile key');
   await assert.rejects(unbox(aliceKey, alice.pub, box, 'grant|space-2|alice'), DecryptError);
   await assert.rejects(unbox(await importBoxKey(mallory.pkcs8), mallory.pub, box, 'grant|space-1|alice'), DecryptError);
+  for (const part of ['e', 'c']) {
+    const bytes = fromB64url(box[part]); bytes[bytes.length - 1] ^= 1;
+    await assert.rejects(unbox(aliceKey, alice.pub, { ...box, [part]: b64url(bytes) }, 'grant|space-1|alice'), DecryptError, part);
+  }
 });
 
 test('Ed25519 signatures verify only for the signed bytes and the signer', async () => {
   const a = await generateSigning();
   const b = await generateSigning();
   const sig = await sign(await importSigner(a.pkcs8), 'op|1');
+  assert.equal(await verify(b64url(a.pub), b64url(sig), 'op|1'), true); // string form first: verify() caches keys by id
   assert.equal(await verify(a.pub, sig, 'op|1'), true);
-  assert.equal(await verify(b64url(a.pub), b64url(sig), 'op|1'), true);
   assert.equal(await verify(a.pub, sig, 'op|2'), false);
   assert.equal(await verify(b.pub, sig, 'op|1'), false);
   const bad = sig.slice(); bad[0] ^= 1;
