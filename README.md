@@ -13,6 +13,8 @@ you trust runs. A node only ever holds ciphertext.
 *Explore with sample data* to look around without entering anything) ·
 [Project page](https://www.evolvetech.dev/projects/evolve-health/)
 
+[![CI](https://github.com/anthony-firn/evolve-health/actions/workflows/ci.yml/badge.svg)](https://github.com/anthony-firn/evolve-health/actions/workflows/ci.yml)
+
 **Status: working prototype.** The crypto, sync, sharing, caregiver access, imports and recording are
 implemented and tested (see [Checks](#checks)), but it has not had an independent security audit. It is
 not a medical device and gives no medical advice.
