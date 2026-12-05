@@ -13,6 +13,8 @@ you trust runs. A node only ever holds ciphertext.
 *Explore with sample data* to look around without entering anything) ·
 [Project page](https://www.evolvetech.dev/projects/evolve-health/)
 
+[![CI](https://github.com/anthony-firn/evolve-health/actions/workflows/ci.yml/badge.svg)](https://github.com/anthony-firn/evolve-health/actions/workflows/ci.yml)
+
 **Status: working prototype.** The crypto, sync, sharing, caregiver access, imports and recording are
 implemented and tested (see [Checks](#checks)), but it has not had an independent security audit. It is
 not a medical device and gives no medical advice.
@@ -134,9 +136,12 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
 - `tests/core.test.mjs`: Argon2id against the RFC 9106 vector; unlock, tampering, padding, files; two
   devices converging through a real node; Emergency Kit sign-in; caregiver invite → approve → contribute →
   role change → removal with key rotation; forged membership rejected; hosted shares.
+- `tests/crypto.test.mjs`: AES-256-GCM, X25519 key wrapping and Ed25519 reject a wrong key, a wrong context
+  or any changed byte; padding buckets; the account key needs both the passphrase and the Secret Key.
 - `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS.
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
-  (negation, narrative references, no DTD expansion), ZIP, share packages and PINs, transcripts, presets.
+  (negation, narrative references, no DTD expansion), ZIP, share packages and PINs, transcripts, and no
+  share preset preselecting a record marked private.
 - `tests/fhir.test.mjs`: R4 required elements, references, time zones and an export→import round trip.
 - `tests/qr.test.mjs`: the QR encoder matches the `qrcode` package module for module.
 - `tests/browser_test.py`: the whole flow in Chrome against a node, including recording with a fake microphone.
