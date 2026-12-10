@@ -10,8 +10,13 @@ holds your records: they live on your devices and, if you choose, on storage nod
 you trust runs. A node only ever holds ciphertext.
 
 **Try it:** [evolvetech.dev/play/evolve-health](https://www.evolvetech.dev/play/evolve-health/) (choose
-*Explore with sample data* to look around without entering anything) ·
+*Explore with sample data* to look around without entering anything) |
 [Project page](https://www.evolvetech.dev/projects/evolve-health/)
+
+<p>
+<a href="https://www.evolvetech.dev/play/evolve-health/"><img src="docs/images/home.webp" width="49%" alt="The sample home screen: a request from Alex to view Biscuit with a 12-digit safety code to compare, and cards for Jordan Rivera, Biscuit the dog and Rosa Rivera"></a>
+<a href="https://www.evolvetech.dev/play/evolve-health/"><img src="docs/images/share.webp" width="49%" alt="The share review step for a dentist: allergies, current medicines and conditions are ticked; sertraline and generalized anxiety are unticked and labeled Private: Mental health"></a>
+</p>
 
 [![CI](https://github.com/anthony-firn/evolve-health/actions/workflows/ci.yml/badge.svg)](https://github.com/anthony-firn/evolve-health/actions/workflows/ci.yml)
 
@@ -66,14 +71,14 @@ recipient from keeping what you gave them. See [SECURITY.md](SECURITY.md) for th
 
 ```
  your browser (each device)                     storage nodes (optional, any number)
- ┌──────────────────────────────┐               ┌──────────────────────────────────┐
- │ passphrase ─Argon2id─┐       │  signed HTTPS │ accounts: public keys + sealed   │
- │ Secret Key ──────────┴► AMK  │ ◄───────────► │   keyring                        │
- │ keyring: Ed25519 + X25519    │               │ profiles: membership (signed),   │
- │   keys, profile keys         │               │   padded encrypted operations,   │
- │ profile = signed, encrypted  │               │   encrypted file chunks          │
- │   operation log (CRDT)       │               │ shares: one sealed package each  │
- └──────────────────────────────┘               └──────────────────────────────────┘
+ +------------------------------+               +----------------------------------+
+ | passphrase -Argon2id-+       |  signed HTTPS | accounts: public keys + sealed   |
+ | Secret Key ----------+> AMK  | <-----------> |   keyring                        |
+ | keyring: Ed25519 + X25519    |               | profiles: membership (signed),   |
+ |   keys, profile keys         |               |   padded encrypted operations,   |
+ | profile = signed, encrypted  |               |   encrypted file chunks          |
+ |   operation log (CRDT)       |               | shares: one sealed package each  |
+ +------------------------------+               +----------------------------------+
 ```
 
 - Signing up creates an Ed25519 signing key and an X25519 key on the device. The keyring is sealed with
@@ -134,15 +139,15 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
 ## Checks
 
 - `tests/core.test.mjs`: Argon2id against the RFC 9106 vector; unlock, tampering, padding, files; two
-  devices converging through a real node; Emergency Kit sign-in; caregiver invite → approve → contribute →
-  role change → removal with key rotation; forged membership rejected; hosted shares.
+  devices converging through a real node; Emergency Kit sign-in; caregiver invite, approve, contribute,
+  role change, removal with key rotation; forged membership rejected; hosted shares.
 - `tests/crypto.test.mjs`: AES-256-GCM, X25519 key wrapping and Ed25519 reject a wrong key, a wrong context
   or any changed byte; padding buckets; the account key needs both the passphrase and the Secret Key.
 - `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS.
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
   (negation, narrative references, no DTD expansion), ZIP, share packages and PINs, transcripts, and no
   share preset preselecting a record marked private.
-- `tests/fhir.test.mjs`: R4 required elements, references, time zones and an export→import round trip.
+- `tests/fhir.test.mjs`: R4 required elements, references, time zones and an export-import round trip.
 - `tests/qr.test.mjs`: the QR encoder matches the `qrcode` package module for module.
 - `tests/browser_test.py`: the whole flow in Chrome against a node, including recording with a fake microphone.
 
