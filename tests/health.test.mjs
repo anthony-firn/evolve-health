@@ -7,7 +7,9 @@ import { readZip } from '../web/src/health/zip.mjs';
 import { parseXml } from '../web/src/health/xml.mjs';
 import { parseTranscript, highlights, followUpDate } from '../web/src/health/transcript.mjs';
 import { PRESETS, presetById, proposal } from '../web/src/health/presets.mjs';
-import { SENSITIVE, suggestSensitive, recordTitle, recordDate } from '../web/src/health/model.mjs';
+import { SENSITIVE, suggestSensitive, recordTitle, recordDate, readRecord } from '../web/src/health/model.mjs';
+import { fromResources } from '../web/src/health/fhir.mjs';
+import { fromCcda } from '../web/src/health/ccda.mjs';
 import { sealShare, openShare, shareUrl, parseShareUrl, shareCode, parseShareCode, cleanRecord, PinRequired } from '../web/src/share/package.mjs';
 import { b64url, utf8, concat } from '../web/src/lib/bytes.mjs';
 
@@ -97,19 +99,65 @@ test('C-CDA: sections, narrative references, negation, no-value results and no D
   assert.throws(() => parseXml('<a><b></a>'), /Mismatched/);
 });
 
-test('imported entries a profile would refuse are counted as skipped, not offered', async () => {
+test('imports keep every entry: text past the limit is shortened, values that are not text are left out, and both are counted', async () => {
   const entry = (resource) => ({ resource });
   const bundle = { resourceType: 'Bundle', type: 'collection', entry: [
     entry({ resourceType: 'Patient', name: [{ text: { class: 'x' } }], birthDate: '1980-02-02' }),
     entry({ resourceType: 'AllergyIntolerance', code: { text: 'Peanuts' }, reaction: [{ severity: 'mild' }] }),
-    entry({ resourceType: 'AllergyIntolerance', code: { text: { class: 'x' } } }),
+    entry({ resourceType: 'AllergyIntolerance', code: { text: { class: 'x' } }, reaction: [{ severity: 'severe' }] }),
     entry({ resourceType: 'AllergyIntolerance', code: { text: 'Dust' }, reaction: [{ severity: 'apocalyptic' }] }),
-    entry({ resourceType: 'Immunization', status: 'completed', vaccineCode: { text: 'Flu' }, occurrenceDateTime: '2021-04-01', protocolApplied: [{ doseNumberPositiveInt: 2 }] }),
+    entry({ resourceType: 'Observation', status: 'final', code: { text: 'Pathology' }, valueString: 'x'.repeat(1000005), effectiveDateTime: '2025-03-01' }),
+    entry({ resourceType: 'Immunization', status: 'completed', vaccineCode: { text: 'Flu' }, occurrenceDateTime: '2021-04-01', lotNumber: 448812, protocolApplied: [{ doseNumberPositiveInt: 2 }] }),
   ] };
   const r = await importFile({ name: 'export.json', bytes: utf8(JSON.stringify(bundle)) });
-  assert.deepEqual(r.records.map(recordTitle).sort(), ['Flu', 'Peanuts']);
-  assert.deepEqual(r.skipped, { 'Entries with unexpected values': 2 });
+  assert.deepEqual(r.records.map(recordTitle).sort(), ['Dust', 'Flu', 'Pathology', 'Peanuts', 'allergy']);
+  const by = (title) => r.records.find((x) => recordTitle(x) === title).data;
+  assert.equal(by('Pathology').value.length, 1000000);
+  assert.equal(by('allergy').severity, 'severe');
+  assert.equal(by('Dust').severity, 'apocalyptic');
+  assert.deepEqual([by('Flu').lot, by('Flu').dose], ['448812', 2], 'a number where text goes becomes text');
+  assert.deepEqual(r.skipped, { 'Values other than text where text belongs': 2, 'Text past the first 1,000,000 characters of a field': 1 });
   assert.deepEqual(r.profile, { birthDate: '1980-02-02' });
+});
+
+test('what the importers and the transcript reader produce can be read as stored: odd portal values, C-CDA, any transcript', () => {
+  const unread = [];
+  const check = (label, kind, data) => { const { bad } = readRecord(kind, JSON.parse(JSON.stringify(data))); if (bad) unread.push(`${label}: ${kind}.${bad}`); };
+  const long = (n) => 'Final diagnosis: benign. '.repeat(Math.ceil(n / 25)).slice(0, n);
+  const L = 'http://loinc.org';
+  const fhir = fromResources([
+    { resourceType: 'Patient', name: [{ given: ['A'], family: 'B' }], birthDate: 19800102, gender: 'unknown' },
+    { resourceType: 'Observation', status: 'final', category: [{ coding: [{ code: 'laboratory' }] }], code: { text: 'Surgical pathology report' }, valueString: long(15000) },
+    { resourceType: 'Observation', status: 'final', category: [{ coding: [{ code: 'vital-signs' }] }], code: { coding: [{ system: L, code: '29463-7' }] }, valueQuantity: { value: '72.5', unit: 'kg' } },
+    { resourceType: 'Observation', status: 'final', category: [{ coding: [{ code: 'vital-signs' }] }], code: { coding: [{ system: L, code: '85354-9' }] }, component: [{ code: { coding: [{ system: L, code: '8480-6' }] }, valueQuantity: { value: '120' } }, { code: { coding: [{ system: L, code: '8462-4' }] }, valueQuantity: { value: '80' } }] },
+    { resourceType: 'Observation', status: 'final', code: { text: 'Culture' }, valueCodeableConcept: { coding: [{ system: 'http://snomed.info/sct', code: 260385009, display: 'Negative' }] } },
+    { resourceType: 'Immunization', status: 'completed', vaccineCode: { text: 'Flu' }, occurrenceDateTime: '2025-10-01', lotNumber: 12345, protocolApplied: [{ doseNumberString: '2 of 2' }] },
+    { resourceType: 'AllergyIntolerance', code: { text: 'Peanut' }, reaction: [{ severity: 'Severe' }] },
+    { resourceType: 'AllergyIntolerance', code: { text: 'Bee' }, reaction: [{ severity: 'life-threatening' }] },
+    { resourceType: 'Condition', code: { text: 'Asthma', coding: [{ system: 'http://snomed.info/sct', version: '2024', code: 195967001, userSelected: true }] }, note: [{ text: long(20000) }] },
+    { resourceType: 'MedicationRequest', status: 'active', medicationCodeableConcept: { text: 'Prednisone taper' }, dosageInstruction: [{ text: long(12000) }] },
+    { resourceType: 'Encounter', status: 'finished', type: [{ text: 'Hospital Encounter' }], period: { start: '2025-03-01' }, reasonCode: [{ text: long(11000) }] },
+    { resourceType: 'DocumentReference', status: 'current', description: long(11000), date: '2025-03-01T10:00:00Z', content: [{ attachment: { contentType: 'text/plain', data: 'aGVsbG8=' } }] },
+    { resourceType: 'Practitioner', name: [{ family: 'Lee' }], telecom: [{ system: 'phone', value: 5550100142 }] },
+    { resourceType: 'Coverage', status: 'active', payor: [{ display: 'Plan' }], subscriberId: 123456789 },
+    { resourceType: 'FamilyMemberHistory', status: 'completed', relationship: { text: 'Mother' }, condition: [{ code: { text: 'Diabetes' }, onsetAge: { value: 52 } }, { code: { text: 'Stroke' }, onsetAge: { value: '70' } }] },
+    { resourceType: 'VisionPrescription', status: 'active', dateWritten: '2025-01-01', lensSpecification: [{ eye: 'right', sphere: -1.25, cylinder: -0.5, axis: 180, add: 2 }] },
+  ], { type: 'fhir', name: 'x.json', at: '2026-12-19' });
+  assert.ok(fhir.records.length >= 15, fhir.records.length);
+  for (const x of fhir.records) check('FHIR', x.kind, x.data);
+  check('FHIR', 'profile', { kind: 'person', ...fhir.profile });
+  const ccda = fromCcda(CCDA, { type: 'ccda', name: 'summary.xml', at: '2026-12-19' });
+  for (const x of ccda.records) check('C-CDA', x.kind, x.data);
+  check('C-CDA', 'profile', { kind: 'person', ...ccda.profile });
+  for (const text of [
+    'WEBVTT\n\n00:01.000 --> 00:02.000\n<v Dr. Lee>Take one a day.',
+    '1\n00:00:01,000 --> 00:00:02,000\nDr. Lee: Take one a day.\n',
+    '[00:01] Dr. Lee: hello\nplain line',
+    JSON.stringify({ segments: [{ start: 0, text: 'Hi', speaker: { id: 1, name: 'A' } }, { start: '1.5', text: 'Yo', speaker: 0 }, { start: 'soon', text: 'Ok', speaker: ['A'] }] }),
+    'word '.repeat(240000), // one line over 1,000,000 characters
+    Array.from({ length: 120000 }, (_, i) => `line ${i}`).join('\n'),
+  ]) check('transcript', 'visit', { date: '2026-01-01T09:00', transcript: parseTranscript(text).map((x) => ({ ...x, rec: 0 })) });
+  assert.deepEqual(unread, []);
 });
 
 /** A deflated ZIP of `[name, bytes]` pairs; `declared` overrides the size the directory states. */

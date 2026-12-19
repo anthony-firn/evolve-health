@@ -13,6 +13,8 @@ import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
 import { NodeError } from '../web/src/core/sync.mjs';
 import { parseTranscript } from '../web/src/health/transcript.mjs';
+import { fromResources } from '../web/src/health/fhir.mjs';
+import { recordTitle, unreadNotice } from '../web/src/health/model.mjs';
 import { createServer } from '../node/server.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
@@ -124,14 +126,14 @@ test('malformed operations are skipped one by one, and a vault that already hold
   assert.equal(reopened.list('allergy')[0].data.substance, 'Latex');
   assert.equal(reopened.rejected, bad.length);
   for (const rid of ['a', 'b', 'c', 'd', 'e', 'f']) assert.equal(reopened.get(rid), null);
-  // A well-formed record with an odd field type is refused too, and the profile list still works.
+  // A well-formed record with an odd field type must not break the profile list either.
   await vault.createProfile({ kind: 'pet', name: 'Rex' });
-  await reopened.ingest([await rawOp(vault.session, reopened, opBytes({ rid: 'profile', kind: 'profile', data: { name: 42 }, hlc: reopened.clock.now() }))]);
-  assert.deepEqual(vault.profiles().map((p) => p.name).sort(), ['Gus', 'Rex']);
+  await reopened.put('profile', { name: 42 }, 'profile');
+  assert.deepEqual(vault.profiles().map((p) => p.name).sort(), ['42', 'Rex']);
   vault.lock();
 });
 
-test('record fields are checked per kind: wrong ones are skipped one by one, and the profile still opens', async () => {
+test('a record with an object or list where text is shown, or a list of the wrong shape, is not used; the profile counts it', async () => {
   const vault = await account('Ivy');
   const acct = vault.session.acct;
   const space = await vault.createProfile({ kind: 'person', name: 'Ivy' });
@@ -139,36 +141,89 @@ test('record fields are checked per kind: wrong ones are skipped one by one, and
   const s = vault.session;
   const op = (rid, kind, data) => rawOp(s, space, opBytes({ rid, kind, data, hlc: space.clock.now() }));
   const bad = [
-    await op('a', 'allergy', { substance: { class: 'x', style: 'display:none' } }), // an object where text goes would set attributes
-    await op('b', 'condition', { name: 'x'.repeat(10001) }),
-    await rawOp(s, space, pad(utf8(`{"rid":"c","kind":"vital","data":{"type":"weight","value":1e999},"hlc":"${space.clock.now()}"}`))),
-    await op('d', 'allergy', { substance: 'Dust', severity: 'apocalyptic' }), // not one of the choices
+    await op('a', 'allergy', { substance: { class: 'x', style: 'display:none' } }), // would set attributes instead of showing text
+    await op('b', 'share', { recipient: ['x'], method: 'hosted' }),
+    await op('c', 'condition', { name: 'x'.repeat(1000001) }),
+    await rawOp(s, space, pad(utf8(`{"rid":"d","kind":"vital","data":{"type":"weight","value":1e999},"hlc":"${space.clock.now()}"}`))),
     await op('e', 'visit', { date: '2026-01-02', transcript: 'not a list' }),
     await op('f', 'visit', { date: '2026-01-02', transcript: [{ t: 1, text: ['x'] }] }),
-    await op('g', 'condition', { name: 'Asthma', codes: [{ system: 7, code: '1' }] }),
+    await op('g', 'condition', { name: 'Asthma', codes: ['J45'] }),
     await op('h', 'document', { title: 'Scan', file: { k: 'x', h: 'y' } }),
-    await op('i', 'condition', { name: 'Asthma', sensitive: ['mental', 'everything'] }),
+    await op('i', 'condition', { name: 'Asthma', sensitive: 'mental' }),
     await op('j', 'note', { title: 'Hi', later: { nested: true } }), // fields this version does not know hold plain values only
-    await op('k', 'constructor', { name: 'x' }), // kinds it does not know are refused
-    await op('l', 'share', { recipient: 'Dr. X', method: 'pigeon' }),
-    await op('latex', 'allergy', { substance: 'Latex', severity: ['mild'] }), // a bad edit leaves the last good version
-    await op('profile', 'profile', { kind: 'person', name: 42 }),
+    await op('k', 'constructor', { name: 'x' }), // nor kinds it does not know
+    await op('latex', 'allergy', { substance: 'Latex', severity: ['severe'] }), // a newer change it cannot read: the older one stays, counted
+    await op('profile', 'profile', { kind: 'person', name: { class: 'x' } }),
   ];
-  const before = space.rejected;
   await space.ingest(bad);
-  assert.equal(space.rejected, before + bad.length);
-  for (const rid of 'abcdefghijkl') assert.equal(space.get(rid), null, rid);
+  for (const rid of 'abcdefghijk') assert.equal(space.get(rid), null, rid);
   assert.equal(space.get('latex').data.severity, 'mild');
   assert.equal(space.profile.name, 'Ivy');
+  assert.equal(space.unreadCount(), bad.length);
+  assert.equal(unreadNotice(space.unreadCount()), '13 entries could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.');
+  assert.equal(unreadNotice(0), null);
   await vault.db.addOps(space.id, bad);
   vault.lock();
   await vault.unlock(acct, 'Ivy correct horse battery staple');
   const reopened = vault.profiles()[0].space;
-  assert.equal(reopened.rejected, bad.length);
+  assert.equal(reopened.unreadCount(), bad.length);
   assert.deepEqual(reopened.list().map((r) => [r.kind, r.data.name || r.data.substance]).sort(), [['allergy', 'Latex'], ['profile', 'Ivy']]);
-  // This device does not write such records either.
-  await assert.rejects(reopened.put('allergy', { substance: { class: 'x' } }), /"substance"/);
-  await assert.rejects(reopened.put('constructor', { name: 'x' }), /"kind"/);
+  await reopened.put('allergy', { substance: 'Latex', severity: 'severe' }, 'latex'); // a newer change it can read: no longer counted
+  assert.equal(reopened.unreadCount(), bad.length - 1);
+  // This device does not write what no device could read, and says which field and why.
+  await assert.rejects(reopened.put('allergy', { substance: { class: 'x' } }), { message: 'Not saved: "Allergic to" holds a value this app cannot show.' });
+  await assert.rejects(reopened.put('visit', { date: '2026-01-02T09:00', reason: 'x'.repeat(1000001) }), { message: 'Not saved: "Reason" is longer than 1,000,000 characters.' });
+  vault.lock();
+});
+
+test('records an earlier version wrote open after an update: imports, pastes, transcripts, and the newest edit is the one shown', async () => {
+  const vault = await account('Ann');
+  const acct = vault.session.acct;
+  const space = await vault.createProfile({ kind: 'person', name: 'Ann' });
+  // Stored as the version before this one stored them: what its forms and importers produced, through JSON, unchecked.
+  const old = (rid, kind, data) => rawOp(vault.session, space, opBytes({ rid, kind, data, del: false, hlc: space.clock.now() }));
+  const long = (n) => 'Microscopic description: sections show benign tissue. '.repeat(Math.ceil(n / 54)).slice(0, n);
+  const L = 'http://loinc.org';
+  const portal = fromResources([
+    { resourceType: 'Observation', status: 'final', category: [{ coding: [{ code: 'laboratory' }] }], code: { text: 'Surgical pathology report' }, valueString: long(15000), effectiveDateTime: '2025-03-01' },
+    { resourceType: 'Observation', status: 'final', category: [{ coding: [{ code: 'vital-signs' }] }], code: { coding: [{ system: L, code: '29463-7' }] }, valueQuantity: { value: '72.5', unit: 'kg' }, effectiveDateTime: '2025-03-01' },
+    { resourceType: 'Immunization', status: 'completed', vaccineCode: { text: 'Rabies' }, occurrenceDateTime: '2025-10-01', lotNumber: 448812 },
+    { resourceType: 'AllergyIntolerance', code: { text: 'Peanut' }, reaction: [{ severity: 'Severe' }] },
+    { resourceType: 'FamilyMemberHistory', status: 'completed', relationship: { text: 'Mother' }, condition: [{ code: { text: 'Stroke' }, onsetAge: { value: '70' } }] },
+    { resourceType: 'MedicationRequest', status: 'active', medicationCodeableConcept: { text: 'Prednisone taper' }, dosageInstruction: [{ text: long(12000) }] },
+    { resourceType: 'Encounter', status: 'finished', type: [{ text: 'Hospital Encounter' }], period: { start: '2025-03-01' }, reasonCode: [{ text: long(11000) }] },
+    { resourceType: 'Practitioner', name: [{ family: 'Lee' }], telecom: [{ system: 'phone', value: 5550100142 }] },
+    { resourceType: 'Coverage', status: 'active', payor: [{ display: 'Plan' }], subscriberId: 123456789 },
+    { resourceType: 'Condition', code: { text: 4444 }, onsetDateTime: '2001-05' }, // a title that came in as a number
+  ], { type: 'fhir', name: 'portal.json', at: '2026-12-19' });
+  const segments = parseTranscript(JSON.stringify({ segments: [{ start: 0, text: 'Hi', speaker: { id: 1, name: 'A' } }, { start: 2, text: 'Take 5 mg', speaker: 2 }] }));
+  const ops = [];
+  for (const r of portal.records) ops.push(await old(randomId(12), r.kind, r.data));
+  ops.push(
+    await old('pasted', 'visit', { date: '2026-01-05T09:00', status: 'finished', reason: 'Discharge summary pasted here. '.repeat(400) }), // a one-line form field
+    await old('warf', 'medication', { name: 'Warfarin', dose: '5 mg', status: 'active' }),
+    await old('warf', 'medication', { name: 'Warfarin', dose: '2.5 mg', status: 'stopped', end: '2026-02-01', reason: 'Stopped after bleed. '.repeat(600) }),
+    await old('talk', 'visit', { date: '2026-01-05T09:00', transcript: segments.map((x) => ({ ...x, rec: 0 })) }),
+    await old('day', 'visit', { date: '2026-01-06T09:00', transcript: parseTranscript('word '.repeat(240000)).map((x) => ({ ...x, rec: 0 })) }), // one line over 1,000,000 characters
+  );
+  await vault.db.addOps(space.id, ops);
+  vault.lock();
+  await vault.unlock(acct, 'Ann correct horse battery staple');
+  const opened = vault.profiles()[0].space;
+  assert.equal(portal.records.length, 10);
+  assert.equal(opened.rejected, 0);
+  assert.equal(opened.unreadCount(), 0);
+  assert.equal(opened.list().length, 1 + portal.records.length + 4);
+  const warf = opened.get('warf').data;
+  assert.deepEqual([warf.status, warf.dose, warf.reason.length], ['stopped', '2.5 mg', 12600]);
+  assert.equal(opened.get('pasted').data.reason.length, 12400);
+  assert.deepEqual(opened.get('talk').data.transcript.map((x) => x.speaker), [{ id: 1, name: 'A' }, 2]);
+  assert.ok(opened.get('day').data.transcript[0].text.length > 1000000);
+  // Numbers where text is shown come out as text, so titles sort and search like any other.
+  const lot = opened.list('immunization')[0].data.lot;
+  assert.equal(lot, '448812');
+  assert.equal(opened.list('vital')[0].data.value, '72.5');
+  assert.ok(opened.list().map(recordTitle).sort((x, y) => x.localeCompare(y)).includes('4444'));
   vault.lock();
 });
 

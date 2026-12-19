@@ -288,65 +288,77 @@ export const PROFILE_FIELDS = {
 };
 
 // ---- what a stored record may hold ----
-// Records come from every member's device, so each field is checked against what this app writes
-// before anything uses it. Unset fields may be null. Fields this version does not know may hold plain
-// values only, so later versions can add fields; kinds it does not know are refused.
+// Records come from every member's device and the views put their values into the page. An object or a
+// list where the page shows text could set attributes instead of showing text, and lists or file
+// references of the wrong shape break the views, so a record holding one is not used (the profile says
+// how many it could not read). Everything else is used as this app and earlier versions write it: text
+// up to TEXT_LIMIT characters (transcript lines have no limit of their own), numbers and true/false where
+// text is expected (shown as text), values outside a choice list, and plain values in fields this version
+// does not know. Kinds it does not know are not used.
 
-const TEXT = 10000, LONG_TEXT = 1000000, ITEMS = 100000;
+export const TEXT_LIMIT = 1000000;
+const BAD = Symbol('bad');
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-const text = (max) => (v) => typeof v === 'string' && v.length <= max;
-const num = (v) => typeof v === 'number' && Number.isFinite(v);
-const count = (v) => Number.isSafeInteger(v) && v >= 0;
-const bool = (v) => typeof v === 'boolean';
-const oneOf = (values) => (v) => values.includes(v);
-const either = (a, b) => (v) => a(v) || b(v);
-const listOf = (check) => (v) => Array.isArray(v) && v.length <= ITEMS && v.every(check);
-const plain = (v) => (typeof v === 'string' ? v.length <= LONG_TEXT : num(v) || bool(v));
-const firstBad = (fields, v) => Object.keys(v).find((k) => v[k] !== null && !(Object.hasOwn(fields, k) ? fields[k](v[k]) : plain(v[k])));
-const shape = (fields, required = []) => (v) => isObject(v) && required.every((k) => v[k] != null) && firstBad(fields, v) === undefined;
-
-const hash = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v); // 32 bytes, base64url
-const fileRef = shape({ k: hash, h: listOf(hash), size: count, type: text(TEXT), name: text(TEXT) }, ['k', 'h']);
-const textOrNumber = either(text(TEXT), num); // FHIR imports keep numbers as numbers
-const COMMON = {
-  sensitive: listOf(oneOf(Object.keys(SENSITIVE))),
-  source: shape({ type: text(TEXT), name: text(TEXT), at: text(TEXT), issuer: text(TEXT), issuedAt: text(TEXT), verified: bool }),
-  codes: listOf(shape({ system: text(TEXT), code: textOrNumber, display: text(TEXT) }, ['system', 'code'])),
+const scalar = (v) => (typeof v === 'number' ? Number.isFinite(v) : typeof v === 'boolean');
+/** Text as the views use it: numbers and true/false become text. */
+const text = (max = TEXT_LIMIT) => (v) => (typeof v === 'string' ? (v.length <= max ? v : BAD) : scalar(v) ? String(v) : BAD);
+/** A plain value kept as it is: number fields, times, counts. */
+const plain = (v) => (typeof v === 'string' ? (v.length <= TEXT_LIMIT ? v : BAD) : scalar(v) ? v : BAD);
+const anything = (v) => v;
+const oneOf = (values) => (v) => (values.includes(v) ? v : BAD);
+const listOf = (item) => (v) => { if (!Array.isArray(v)) return BAD; const out = v.map(item); return out.includes(BAD) ? BAD : out; };
+/** An object with `fields` checked as given and other fields as `rest`; null stays null. Fields are copied as own properties. */
+const shape = (fields, { rest = text(), required = [] } = {}) => (v) => {
+  if (!isObject(v) || required.some((k) => v[k] == null)) return BAD;
+  const out = Object.entries(v).map(([k, x]) => [k, x === null ? null : (Object.hasOwn(fields, k) ? fields[k] : rest)(x)]);
+  return out.some(([, x]) => x === BAD) ? BAD : Object.fromEntries(out);
 };
+
+const hash = (v) => (typeof v === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v) ? v : BAD); // 32 bytes, base64url
+const fileRef = shape({ k: hash, h: listOf(hash), size: plain }, { required: ['k', 'h'] });
+const COMMON = { sensitive: listOf(text()), source: shape({ verified: plain }), codes: listOf(shape({}, { required: ['system', 'code'] })) };
 const EXTRA = {
-  profile: { kind: oneOf(['person', 'pet']), bloodType: text(TEXT) }, // imports keep the lab's wording
-  result: { value: textOrNumber },
-  immunization: { dose: textOrNumber },
+  profile: { kind: oneOf(['person', 'pet']) },
+  result: { value: plain }, // FHIR imports keep numbers as numbers
+  immunization: { dose: plain },
   visit: {
-    recordings: listOf(shape({
-      file: fileRef, duration: num, type: text(TEXT), at: text(TEXT),
-      markers: listOf(shape({ t: num, type: text(TEXT), label: text(TEXT) })), consent: shape({ statement: text(TEXT), at: text(TEXT) }),
-    }, ['file'])),
-    transcript: listOf(shape({ t: num, text: text(LONG_TEXT), speaker: textOrNumber, rec: count }, ['text'])),
+    recordings: listOf(shape({ file: fileRef, duration: plain, markers: listOf(shape({ t: plain })), consent: shape({}) }, { required: ['file'] })),
+    transcript: listOf(shape({ t: plain, rec: plain, speaker: anything, text: text(Infinity) })), // speakers are shown as text whatever they hold
   },
-  share: {
-    recipient: text(TEXT), preset: text(TEXT), presetLabel: text(TEXT), purpose: text(TEXT), createdAt: num, expiresAt: num, count, files: count,
-    kinds: (v) => isObject(v) && Object.keys(v).length <= ITEMS && Object.values(v).every(count), method: oneOf(['hosted', 'link', 'file', 'print']),
-    node: text(TEXT), nodeId: text(TEXT), link: text(TEXT), pin: text(TEXT), code: text(TEXT), shareId: text(TEXT), withdrawn: bool, withdrawnAt: num,
-  },
+  share: { createdAt: plain, expiresAt: plain, withdrawnAt: plain, count: plain, files: plain, withdrawn: plain, kinds: shape({}, { rest: plain }) },
 };
-const fieldCheck = (f) => (f.type === 'number' ? num : f.type === 'file' ? fileRef : f.options ? oneOf(f.options.map((o) => o.value)) : text(f.type === 'textarea' ? LONG_TEXT : TEXT));
-function checks(fields, extra) {
-  const out = { ...COMMON };
-  for (const f of fields) out[f.k] = Object.hasOwn(out, f.k) ? either(out[f.k], fieldCheck(f)) : fieldCheck(f); // a field people and pets share takes either's values
-  return { ...out, ...extra };
-}
-const SHAPES = {
-  ...Object.fromEntries(Object.entries(KINDS).map(([kind, meta]) => [kind, checks(meta.fields, EXTRA[kind])])),
-  profile: checks([...PROFILE_FIELDS.person, ...PROFILE_FIELDS.pet], EXTRA.profile),
-  share: checks([], EXTRA.share),
+const LABELS = { sensitive: 'Private', source: 'Imported from', codes: 'Codes', recordings: 'Recordings', transcript: 'Transcript', kind: 'Kind', recipient: 'Who will receive it', purpose: 'Reason' };
+const fieldCheck = (f) => (f.type === 'number' ? plain : f.type === 'file' ? fileRef : text());
+const checks = (fields, extra) => ({ ...COMMON, ...Object.fromEntries(fields.map((f) => [f.k, fieldCheck(f)])), ...extra });
+const fieldsOf = (kind) => (kind === 'profile' ? [...PROFILE_FIELDS.person, ...PROFILE_FIELDS.pet] : KINDS[kind]?.fields || []);
+const RECORDS = {
+  ...Object.fromEntries(Object.keys(KINDS).map((kind) => [kind, shape(checks(fieldsOf(kind), EXTRA[kind]), { rest: plain })])),
+  profile: shape(checks(fieldsOf('profile'), EXTRA.profile), { rest: plain }),
+  share: shape(checks([], EXTRA.share), { rest: plain }),
 };
 
-/** The first field of a record, as stored (after JSON), that holds something this app does not write there; null if none. */
-export function badField(kind, data) {
-  if (!Object.hasOwn(SHAPES, kind)) return 'kind';
-  return isObject(data) ? firstBad(SHAPES[kind], data) ?? null : 'data';
+/**
+ * A record as stored (after JSON), as the views use it: `data` with text fields as text, or null when
+ * `bad` names the first field that holds what no view can show ('kind' for a kind this version does not know).
+ */
+export function readRecord(kind, data) {
+  if (!Object.hasOwn(RECORDS, kind)) return { data: null, bad: 'kind' };
+  const out = RECORDS[kind](data);
+  if (out !== BAD) return { data: out, bad: null };
+  return { data: null, bad: isObject(data) ? Object.keys(data).find((k) => RECORDS[kind]({ [k]: data[k] }) === BAD) ?? 'data' : 'data' };
 }
+export const badField = (kind, data) => readRecord(kind, data).bad;
+
+/** Why a record cannot be saved, in words: the field's label and, for text, the limit. */
+export function unfit(kind, data, k) {
+  const label = fieldsOf(kind).find((f) => f.k === k)?.label || LABELS[k] || k;
+  return typeof data?.[k] === 'string' && data[k].length > TEXT_LIMIT
+    ? `"${label}" is longer than ${TEXT_LIMIT.toLocaleString('en-US')} characters`
+    : `"${label}" holds a value this app cannot show`;
+}
+
+/** The notice a profile shows while some of its entries, or their latest changes, could not be read. */
+export const unreadNotice = (n) => (n ? `${n} ${n === 1 ? 'entry' : 'entries'} could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.` : null);
 
 // ---- display helpers ----
 

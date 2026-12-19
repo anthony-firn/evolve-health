@@ -5,7 +5,7 @@
 import { b64url, fromB64url, utf8, fromUtf8, randomId, concat } from '../lib/bytes.mjs';
 import { aesKey, seal, open, sign, verify, pad, unpad, sha256 } from '../lib/crypto.mjs';
 import { ROLES } from './membership.mjs';
-import { badField } from '../health/model.mjs';
+import { readRecord, unfit } from '../health/model.mjs';
 
 /** Operations dated further ahead of this device's clock wait until then (twice the nodes' request skew). */
 export const MAX_AHEAD_MS = 10 * 60 * 1000;
@@ -38,9 +38,9 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
 const wellFormed = (env) => text(env.id, 64) && OP_ID.test(env.id) && Number.isSafeInteger(env.epoch) && env.epoch > 0
   && text(env.author, 64) && typeof env.c === 'string' && typeof env.sig === 'string';
-/** A whole record whose fields are what this app writes (see health/model.mjs), or a deletion, stamped with a clock reading. */
+/** A whole record, or a deletion, stamped with a clock reading. */
 const validOp = (op) => isObject(op) && text(op.rid, 128) && text(op.kind, 64) && text(op.hlc, 80) && HLC.test(op.hlc)
-  && (op.del === true || (!op.del && badField(op.kind, op.data) === null));
+  && (op.del === true || (!op.del && isObject(op.data)));
 export const CHUNK = 262140; // padded chunks are exactly 256 KiB
 
 export class Space {
@@ -59,6 +59,7 @@ export class Space {
     this.records = new Map();
     this.seen = new Set();
     this.rejected = 0;
+    this.unread = new Map(); // rid -> newest clock reading of a change this version could not read
     this.listeners = new Set();
   }
 
@@ -107,7 +108,10 @@ export class Space {
       const key = await this.key(env.epoch);
       if (!author || !key || !await verify(author.pub, env.sig, opSigned(env))) return null;
       const op = JSON.parse(fromUtf8(unpad(await open(key, fromB64url(env.c), opAad(env)))));
-      return validOp(op) && hlcTime(op.hlc) <= Math.min(author.until, Date.now() + MAX_AHEAD_MS) ? op : null;
+      if (!validOp(op) || hlcTime(op.hlc) > Math.min(author.until, Date.now() + MAX_AHEAD_MS)) return null;
+      if (op.del) return op;
+      const { data } = readRecord(op.kind, op.data); // fields as the views use them (see health/model.mjs)
+      return data ? { ...op, data } : { ...op, data: null, unread: true };
     } catch {
       return null;
     }
@@ -120,6 +124,7 @@ export class Space {
       if (!isObject(env) || env.space !== this.id || this.seen.has(env.id)) continue;
       const op = await this.read(env);
       if (!op) { this.rejected++; continue; }
+      if (op.unread) { this.rejected++; if (!(this.unread.get(op.rid) >= op.hlc)) this.unread.set(op.rid, op.hlc); continue; }
       this.seen.add(env.id);
       this.clock.observe(op.hlc);
       const current = this.records.get(op.rid);
@@ -135,8 +140,9 @@ export class Space {
   async write(kind, data, rid = randomId(12), del = false) {
     if (!this.canWrite()) throw new Error('You can view this profile but not change it');
     const json = JSON.stringify({ rid, kind, data, del, hlc: this.clock.now() });
-    const bad = del ? null : badField(kind, JSON.parse(json).data); // every device, this one too, would skip it
-    if (bad) throw new Error(`Not saved: unexpected value in "${bad}"`);
+    const stored = JSON.parse(json).data;
+    const bad = del ? null : readRecord(kind, stored).bad; // no device, this one included, could read it
+    if (bad) throw new Error(`Not saved: ${unfit(kind, stored, bad)}.`);
     const env = { v: 1, space: this.id, id: randomId(16), epoch: this.epoch, author: this.session.acct };
     env.c = b64url(await seal(await this.key(this.epoch), pad(utf8(json)), opAad(env)));
     env.sig = b64url(await sign(this.session.signer, opSigned(env)));
@@ -151,6 +157,8 @@ export class Space {
   get(rid) { const r = this.records.get(rid); return r && !r.del ? r : null; }
   list(kind) { return [...this.records.values()].filter((r) => !r.del && (!kind || r.kind === kind)); }
   get profile() { return this.get('profile')?.data || {}; }
+  /** Records this version could not read, or whose latest change it could not read (the one before is shown). */
+  unreadCount() { let n = 0; for (const [rid, hlc] of this.unread) if (!(this.records.get(rid)?.hlc > hlc)) n++; return n; }
 
   // ---- files: chunked, each chunk sealed with a per-file key and stored by its hash ----
 

@@ -183,11 +183,19 @@ async function create(app, space, state) {
   state.result = { ...state.result, link, code };
   const kinds = {};
   for (const r of records) kinds[r.kind] = (kinds[r.kind] || 0) + 1;
-  await space.put('share', {
-    recipient: state.recipient, preset: state.preset.id, presetLabel: state.preset.label, purpose: state.purpose, createdAt: now, expiresAt: pkg.expiresAt,
-    count: records.length, files: Object.keys(files).length, kinds, method: state.method, node: state.method === 'hosted' ? state.node : null, nodeId,
-    link: state.method === 'hosted' ? link : null, pin: state.pinValue || null, code, shareId: id,
-  });
+  try {
+    await space.put('share', {
+      recipient: state.recipient, preset: state.preset.id, presetLabel: state.preset.label, purpose: state.purpose, createdAt: now, expiresAt: pkg.expiresAt,
+      count: records.length, files: Object.keys(files).length, kinds, method: state.method, node: state.method === 'hosted' ? state.node : null, nodeId,
+      link: state.method === 'hosted' ? link : null, pin: state.pinValue || null, code, shareId: id,
+    });
+  } catch (err) {
+    const why = `it could not be added to this profile's share history (${err.message})`;
+    if (state.method !== 'hosted') { toast(`The share is ready, but ${why}.`, 'error'); return; }
+    // A hosted share is withdrawn from its history row, so one without a row is taken down now.
+    if (await app.vault.withdrawShare(state.node, nodeId).then(() => true, () => false)) throw new Error(`Nothing was shared: ${why}.`);
+    throw new Error(`The hosted share is online, but ${why} and taking it down failed. It stops working on ${new Date(pkg.expiresAt).toLocaleDateString()}.`);
+  }
 }
 
 function doneView(space, state) {
@@ -231,8 +239,7 @@ export async function shareHistory(app, space) {
           d.method === 'hosted' && st === 'Active' && s.author === me ? button('Withdraw', async () => {
             if (!await confirmDialog('Withdraw this share?', 'The link stops working right away. Anything they already downloaded or printed stays with them.', { ok: 'Withdraw', danger: true })) return;
             try { await app.vault.withdrawShare(d.node, d.nodeId); } catch (err) { if (!/expired|withdrawn|not found/i.test(err.message)) { toast(err.message, 'error'); return; } }
-            await space.put('share', { ...d, withdrawn: true, withdrawnAt: Date.now() }, s.rid);
-            toast('Withdrawn');
+            try { await space.put('share', { ...d, withdrawn: true, withdrawnAt: Date.now() }, s.rid); toast('Withdrawn'); } catch (err) { toast(`Withdrawn, but the share history could not be updated (${err.message})`, 'error'); }
           }, { small: true, kind: 'danger', iconName: 'x' }) : null));
       return row;
     })) : h('p.muted.empty', 'Nothing shared yet.'));

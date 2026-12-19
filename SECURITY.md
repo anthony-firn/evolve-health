@@ -81,17 +81,20 @@ drops it.
   new records with a key that helper holds, until it syncs with a node that has the newer document.
   Keyrings saved before membership pinning pin only each profile's owner until a node confirms its
   document. Viewers listed before write windows existed are limited to the document's last change.
-- Record fields are checked on each device against what the app writes for that kind of record: text
-  where text goes (up to 10,000 characters; 1,000,000 for longer text such as notes and transcripts),
-  finite numbers, one of the listed choices for fixed lists such as status or severity, and the shape of
-  attachments, recordings, transcripts, codes, import sources and share history. A record that fails, or
-  is of a kind the app does not know, is skipped like a malformed operation (an earlier version of it
-  stays), the app will not write one, and imports leave such entries out and count them. Not checked:
-  dates are any text; kind of visit, document type, care-team role and blood type take any text, as
-  imports write them; required fields can be missing; fields the app does not know can hold any text,
-  number or true/false; and a member can still write wrong but well-formed content. Share packages are
-  not checked when the viewer opens them, so a hand-made package can still put an object where text is
-  shown (the Content Security Policy blocks scripts).
+- Record fields are checked on each device before a record is used. A record that holds an object or a
+  list where a view shows text, text over 1,000,000 characters, a number that is not finite, a list or
+  attachment of the wrong shape, or a kind this version does not know is not used: the profile says how
+  many entries it could not read, and where an older version of such an entry exists, the older one is
+  shown. Editing that older one saves over the change that could not be read. Records written by earlier
+  versions open as before: numbers and true/false where text is expected are shown as text, choice fields
+  take any text, and transcripts have no length limit of their own. One an earlier version wrote that
+  fails the check (an object from a malformed import file, or a paste or import of over 1,000,000
+  characters) is kept, not deleted, and counted the same way. The app does not save what it would not
+  read: it names the field and, for text, the limit; imports shorten text over the limit and leave out
+  values that are not text, and say so. Not checked: dates are any text; required fields can be missing;
+  fields the app does not know can hold any text, number or true/false; a member can still write wrong
+  but well-formed content; and share packages are not checked when the viewer opens them, so a hand-made
+  package can still put an object where text is shown (the Content Security Policy blocks scripts).
 - Signed requests do not name the node they are for: within the 5 minutes a signature is valid, a node can
   replay a member's request to another node that holds the same account, for example to list its inbox or
   delete a share there (metadata and availability, not record content). Each node accepts a signed change

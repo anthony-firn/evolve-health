@@ -3,7 +3,7 @@ import { h, icon, button, toast, confirmDialog, downloadBlob, inlineType } from 
 import { go } from '../main.mjs';
 import {
   KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, fmtDate, fmtSize, recordTitle, recordSub, recordDate,
-  isSensitive, isActive, timeline, searchRecords, cap, vitalText,
+  isSensitive, isActive, timeline, searchRecords, cap, vitalText, unreadNotice,
 } from '../../health/model.mjs';
 import { ROLE_INFO } from '../../core/membership.mjs';
 import { avatar, profileLine } from './home.mjs';
@@ -37,6 +37,7 @@ export function shell(app, space, active, content, query = new URLSearchParams()
   const p = space.profile;
   const base = `#/p/${space.id}`;
   const counts = Object.fromEntries(ORDER[kind].map((k) => [k, space.list(k).length]));
+  const unread = unreadNotice(space.unreadCount()); // never hidden silently
   const searchBox = h('input', { type: 'search', placeholder: 'Search this profile', 'aria-label': 'Search this profile', value: active === 'search' ? query.get('q') || '' : '' });
   searchBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(`${base}/search?q=${encodeURIComponent(searchBox.value)}`); });
 
@@ -54,7 +55,7 @@ export function shell(app, space, active, content, query = new URLSearchParams()
         space.canManage() || space.role === 'owner' ? navLink(`${base}/access`, 'People with access', 'people', active === 'access') : null,
         space.canWrite() ? navLink(`${base}/import`, 'Import records', 'upload', active === 'import') : null,
         navLink(`${base}/about`, kind === 'pet' ? 'Pet details' : 'Profile details', 'person', active === 'about'))),
-    h('div.profile-main', content));
+    h('div.profile-main', unread ? h('div.callout.warn.unread', icon('alert'), h('div', unread)) : null, content));
 }
 
 function navLink(href, label, ic, current, count) {

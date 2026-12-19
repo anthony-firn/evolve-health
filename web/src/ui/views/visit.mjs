@@ -1,5 +1,5 @@
 // Recording an appointment, and the visit page: recordings, transcript and highlights.
-import { fill, h, icon, button, field, toast, clear, confirmDialog, modal, pickFiles, readFileBytes } from '../dom.mjs';
+import { fill, h, icon, button, field, toast, clear, confirmDialog, modal, pickFiles, readFileBytes, downloadBlob } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
 import { VISIT_TYPES, fmtDate } from '../../health/model.mjs';
 import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech } from '../recorder.mjs';
@@ -8,6 +8,11 @@ import { fromUtf8 } from '../../lib/bytes.mjs';
 
 const MARKS = [['medication', 'Medicine', 'pill'], ['instruction', 'Instruction', 'note'], ['followup', 'Follow-up', 'calendar'], ['question', 'Question', 'chat'], ['important', 'Important', 'flag']];
 const CONSENT = 'Everyone in the conversation agreed to be recorded.';
+
+/** Save a change to an appointment; a save that fails says why and changes nothing. */
+async function saveVisit(space, d, rid, done) {
+  try { await space.put('visit', d, rid); toast(done); } catch (err) { toast(err.message, 'error'); }
+}
 
 export async function recorder(app, space, rid) {
   const pk = space.membership.kind;
@@ -93,18 +98,27 @@ export async function recorder(app, space, rid) {
       if (!save) { rec.cancel(); go(`#/p/${space.id}`); return; }
       fill(root, h('div.spinner', h('span.dot'), h('span', 'Encrypting the recording…')));
       const audio = await rec.stop();
-      const file = await space.saveFile(audio.bytes, { name: `appointment-${new Date().toISOString().slice(0, 10)}.${audio.type.includes('mp4') ? 'm4a' : audio.type.includes('ogg') ? 'ogg' : 'webm'}`, type: audio.type });
-      const recording = { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() };
-      const base = existing ? structuredClone(space.get(existing.rid).data) : {
-        date: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16), status: 'finished', ...setup,
+      const name = `appointment-${new Date().toISOString().slice(0, 10)}.${audio.type.includes('mp4') ? 'm4a' : audio.type.includes('ogg') ? 'ogg' : 'webm'}`;
+      const store = async () => {
+        try {
+          const file = await space.saveFile(audio.bytes, { name, type: audio.type });
+          const recording = { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() };
+          const base = existing ? structuredClone(space.get(existing.rid).data) : {
+            date: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16), status: 'finished', ...setup,
+          };
+          base.recordings = [...(base.recordings || []), recording];
+          if (segments.length) base.transcript = [...(base.transcript || []), ...segments.map((s) => ({ ...s, rec: base.recordings.length - 1 }))];
+          if (notes.value.trim()) base.summary = [base.summary, notes.value.trim()].filter(Boolean).join('\n');
+          const id = await space.put('visit', base, existing?.rid);
+          appState.hold = false;
+          toast('Recording saved and encrypted');
+          go(`#/p/${space.id}/r/${id}`);
+        } catch (err) { // the audio is still here: save it again, or keep a copy
+          fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', err.message))),
+            h('div.actions', button('Download the recording', () => downloadBlob(new Blob([audio.bytes], { type: audio.type }), name)), button('Try again', store, { kind: 'primary' })));
+        }
       };
-      base.recordings = [...(base.recordings || []), recording];
-      if (segments.length) base.transcript = [...(base.transcript || []), ...segments.map((s) => ({ ...s, rec: base.recordings.length - 1 }))];
-      if (notes.value.trim()) base.summary = [base.summary, notes.value.trim()].filter(Boolean).join('\n');
-      const id = await space.put('visit', base, existing?.rid);
-      appState.hold = false;
-      toast('Recording saved and encrypted');
-      go(`#/p/${space.id}/r/${id}`);
+      await store();
     };
     fill(root, 
       h('div.rec-head', h('span.rec-dot', { 'aria-hidden': 'true' }), h('strong', 'Recording'), timer, h('span.level', level)),
@@ -190,14 +204,13 @@ function highlightActions(space, r, x) {
   const append = (field) => async () => {
     const d = structuredClone(space.get(r.rid).data);
     d[field] = [d[field], x.text].filter(Boolean).join('\n');
-    await space.put('visit', d, r.rid);
-    toast(field === 'instructions' ? 'Added to instructions' : 'Added to the summary');
+    await saveVisit(space, d, r.rid, field === 'instructions' ? 'Added to instructions' : 'Added to the summary');
   };
   const out = [];
   if (x.type === 'medication') out.push(button('Add medicine', () => go(`#/p/${space.id}/new/medication?notes=${encodeURIComponent(`From appointment on ${fmtDate(r.data.date)}: “${x.text}”`)}&prescriber=${encodeURIComponent(r.data.provider || '')}`), { small: true, iconName: 'pill' }));
   if (x.type === 'followup') {
     const date = followUpDate(x.text, new Date(r.data.date || Date.now()));
-    if (date) out.push(button(`Follow up ${fmtDate(date)}`, async () => { const d = structuredClone(space.get(r.rid).data); d.followUp = date; await space.put('visit', d, r.rid); toast('Follow-up date set'); }, { small: true, iconName: 'calendar' }));
+    if (date) out.push(button(`Follow up ${fmtDate(date)}`, async () => { const d = structuredClone(space.get(r.rid).data); d.followUp = date; await saveVisit(space, d, r.rid, 'Follow-up date set'); }, { small: true, iconName: 'calendar' }));
   }
   out.push(button(['instruction', 'warning'].includes(x.type) ? 'Add to instructions' : 'Add to summary', append(['instruction', 'warning'].includes(x.type) ? 'instructions' : 'summary'), { small: true, iconName: 'plus' }));
   return out;
@@ -217,6 +230,5 @@ async function addTranscript(space, r) {
   const segments = parseTranscript(result);
   const d = structuredClone(space.get(r.rid).data);
   d.transcript = segments;
-  await space.put('visit', d, r.rid);
-  toast(`Transcript saved (${segments.length} lines)`);
+  await saveVisit(space, d, r.rid, `Transcript saved (${segments.length} lines)`);
 }

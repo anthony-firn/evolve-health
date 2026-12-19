@@ -5,12 +5,25 @@ import { resourcesFrom, fromResources } from './fhir.mjs';
 import { looksLikeShc, jwsList, decodeCard } from './shc.mjs';
 import { looksLikeCcda, fromCcda } from './ccda.mjs';
 import { isZip, readZip } from './zip.mjs';
-import { badField } from './model.mjs';
+import { readRecord, TEXT_LIMIT } from './model.mjs';
 
 const DOC_TYPES = /^(application\/pdf|image\/)/;
-/** Whether a profile would accept this as stored (after JSON); see badField. */
-const fits = (kind, data) => !badField(kind, JSON.parse(JSON.stringify(data)));
-const UNFIT = 'Entries with unexpected values';
+const SHORTENED = `Text past the first ${TEXT_LIMIT.toLocaleString('en-US')} characters of a field`;
+const LEFT_OUT = 'Values other than text where text belongs';
+/**
+ * The entry as a profile stores it (see readRecord): text over the limit is shortened and any other value
+ * no view could show is left out, so the entry itself is kept. What was cut is counted in `skipped`.
+ */
+function fit(kind, data, skipped) {
+  const out = JSON.parse(JSON.stringify(data));
+  for (let { bad } = readRecord(kind, out); bad; ({ bad } = readRecord(kind, out))) {
+    if (!Object.hasOwn(out, bad)) return null;
+    const long = typeof out[bad] === 'string' && out[bad].length > TEXT_LIMIT;
+    if (long) out[bad] = out[bad].slice(0, TEXT_LIMIT); else delete out[bad];
+    skipped[long ? SHORTENED : LEFT_OUT] = (skipped[long ? SHORTENED : LEFT_OUT] || 0) + 1;
+  }
+  return readRecord(kind, out).data;
+}
 const guessType = (name) => ({ pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', webp: 'image/webp', gif: 'image/gif', txt: 'text/plain', xml: 'text/xml', json: 'application/json' }[name.split('.').pop().toLowerCase()] || 'application/octet-stream');
 
 /**
@@ -22,8 +35,8 @@ export async function importFile({ name, type, bytes }, budget = { depth: 0, ent
   type = type || guessType(name);
   const result = { profile: {}, records: [], skipped: {}, cards: [], notes: [] };
   const merge = (r) => {
-    Object.assign(result.profile, Object.fromEntries(Object.entries(r.profile || {}).filter(([k, v]) => v && fits('profile', { [k]: v }))));
-    for (const x of r.records) if (fits(x.kind, x.data)) result.records.push(x); else result.skipped[UNFIT] = (result.skipped[UNFIT] || 0) + 1;
+    Object.assign(result.profile, fit('profile', Object.fromEntries(Object.entries(r.profile || {}).filter(([, v]) => v)), result.skipped));
+    for (const x of r.records) { const data = fit(x.kind, x.data, result.skipped); if (data) result.records.push({ ...x, data }); }
     for (const [k, v] of Object.entries(r.skipped || {})) result.skipped[k] = (result.skipped[k] || 0) + v;
   };
   const source = (extra = {}) => ({ type: extra.type || 'file', name, at: new Date().toISOString().slice(0, 10), ...extra });
