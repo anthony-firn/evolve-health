@@ -290,10 +290,12 @@ export class Vault {
         if (this.session !== session) return;
         const status = { at: Date.now(), ok: true, error: null };
         try {
-          if (this.keyring.nodes.includes(url)) await this.syncAccount(url);
+          // Registered on every node in use (requests are signed), including nodes of shared profiles and
+          // pending invites, which are not this account's defaults for its own profiles.
+          await this.syncAccount(url);
           await this.syncPending(url);
           for (const space of [...this.spaces.values()]) if ((space.membership.nodes || []).includes(url)) await this.syncSpace(space, url);
-          if (this.keyring.nodes.includes(url)) await this.processInbox(url);
+          await this.processInbox(url);
         } catch (err) {
           Object.assign(status, { ok: false, error: err.message });
         }
@@ -525,8 +527,7 @@ export class Vault {
     if (p.o === this.session.acct || (p.w || p.o) === this.session.acct) throw new Error('This invite is for someone else: you made it');
     if (this.spaces.has(p.s)) throw new Error('You already have access to this profile');
     if (await accountIdFor(fromB64url(p.os)) !== p.o) throw new Error('The invite’s owner key does not match');
-    const nodes = p.n.map(normalizeNodeUrl);
-    for (const url of nodes) if (!this.keyring.nodes.includes(url)) this.keyring.nodes.push(url);
+    const nodes = p.n.map(normalizeNodeUrl); // kept on the pending entry and the shared profile, not as defaults
     const me = { acct: this.session.acct, signPub: this.session.signPub, boxPub: this.session.boxPub, name: name || this.keyring.name || '' };
     const mac = b64url(await this.inviteMac(p, me));
     const message = { type: 'invite-accept', invite: p.i, space: p.s, ...me, mac };

@@ -380,6 +380,17 @@ test('a node answering 403 does not delete a shared profile; a signed removal do
   owner.lock(); helper.lock();
 });
 
+test('accepting an invite does not make the inviter’s node a default for your own profiles', async () => {
+  const { owner, profile, helper } = await sharedProfile('Wren', 'Xan');
+  assert.deepEqual(helper.keyring.nodes, []);
+  const own = await helper.createProfile({ kind: 'pet', name: 'Xan’s cat' });
+  assert.deepEqual(own.membership.nodes, []);
+  await helper.space(profile.id).put('note', { title: 'from the helper' });
+  await sync(helper); await sync(owner);
+  assert.equal(profile.list('note')[0].data.title, 'from the helper', 'the shared profile still syncs');
+  owner.lock(); helper.lock();
+});
+
 test('a node rejects writes from people who are not members and forged membership', async () => {
   const owner = await account('Eve');
   await owner.addNode(url);
