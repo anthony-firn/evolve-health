@@ -46,7 +46,7 @@ export async function view(app, space) {
       h('div.row-main', h('strong', m.you ? `${m.name} (you)` : m.name), h('span.muted', `${ROLE_INFO[m.role].label}: ${ROLE_INFO[m.role].blurb}`)),
       canManage && !m.you && m.role !== 'owner' && (isOwner || ROLES[m.role] < ROLES.manager) ? h('div.row', roleSelect(m),
         button('Remove', async () => {
-          if (!await confirmDialog(`Remove ${m.name}?`, [`They lose access to ${name}’s records. The profile key is replaced, so nothing added from now on can be read with their old key.`, 'Anything they already saw or downloaded may still be on their devices.'], { ok: 'Remove access', danger: true })) return;
+          if (!await confirmDialog(`Remove ${m.name}?`, [`They lose access to ${name}’s records. The profile key is replaced, so records added on a device once it has synced this change cannot be read with their old key.`, 'Anything they already saw or downloaded may still be on their devices.'], { ok: 'Remove access', danger: true })) return;
           try { await vault.removeMember(space, m.acct); toast(`${m.name} no longer has access`); } catch (err) { toast(err.message, 'error'); }
         }, { small: true, kind: 'danger', iconName: 'x' })) : null))),
     invites.length ? h('section.panel', h('h2', 'Open invites'), h('ul.list', invites.map((i) => h('li', h('span.row-main', h('strong', i.label || 'Invite'), h('span.muted', `${ROLE_INFO[i.role].label} · expires ${new Date(i.expiresAt).toLocaleDateString()}`)),
