@@ -5,7 +5,7 @@ they compare safety codes, Rosa approves; Sam records an appointment with a fake
 Rosa plays it (fetched encrypted from the node), removes Sam, signs in on a second device with
 her Emergency Kit, sends and withdraws a hosted pharmacy share, opens one with a PIN, and imports records;
 a change this version cannot read is counted on the profile pages and marked on its entry, which asks
-before saving over it.
+before saving over or deleting it.
 
     pip install playwright && playwright install chromium
     python3 tests/browser_test.py [--shots DIR] [--fixtures DIR]
@@ -291,6 +291,11 @@ def main():
             expect(laptop.locator('dialog')).to_contain_text('Save over a newer change?')
             laptop.click('dialog button:has-text("Cancel")')
             expect(laptop.locator('form.record-form')).to_be_visible()
+            laptop.goto(profile_url + '/r/' + sulfa)
+            laptop.click('.record button:has-text("Delete")')
+            expect(laptop.locator('dialog')).to_contain_text('Changing or deleting it here replaces the newer change')
+            laptop.click('dialog button:has-text("Cancel")')
+            expect(laptop.locator('.record .stale')).to_be_visible()
 
             browser.close()
     finally:

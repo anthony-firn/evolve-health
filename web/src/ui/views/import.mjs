@@ -5,6 +5,7 @@ import { importFile, dedupe } from '../../health/import.mjs';
 import { verifyCard } from '../../health/shc.mjs';
 import { KINDS, pluralFor, recordTitle, recordDate, recordSub, fmtDate, suggestSensitive, PROFILE_FIELDS, SENSITIVE } from '../../health/model.mjs';
 import { utf8 } from '../../lib/bytes.mjs';
+import { saveOverOk } from './forms.mjs';
 
 export async function view(app, space) {
   if (!space.canWrite()) return h('div', h('h1', 'View only'), h('p', 'You can’t import into this profile.'));
@@ -107,7 +108,7 @@ export async function view(app, space) {
           await space.put(r.kind, data);
           n++;
         }
-        if (missing.length && !otherPerson && fillBox.checked) await space.put('profile', { ...space.profile, ...Object.fromEntries(missing) }, 'profile');
+        if (missing.length && !otherPerson && fillBox.checked && await saveOverOk(space, 'profile')) await space.put('profile', { ...space.profile, ...Object.fromEntries(missing) }, 'profile');
         appState.hold = false;
         toast(`Imported ${n} records`);
         go(`#/p/${space.id}/timeline`);

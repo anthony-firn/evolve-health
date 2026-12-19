@@ -233,7 +233,7 @@ async function recordDetail(appState, space, rid) {
     h('div.list-head', h('div', h('span.eyebrow', meta.label), h('h1', recordTitle(r)), recordSub(r) ? h('p.muted', recordSub(r)) : null),
       space.canWrite() ? h('div.row', button('Edit', () => go(`#/p/${space.id}/edit/${rid}`), { iconName: 'edit' }),
         button('Delete', async () => {
-          if (await confirmDialog('Delete this record?', 'It is removed on every device and node that syncs this profile.', { ok: 'Delete', danger: true })) {
+          if (await confirmDialog('Delete this record?', ['It is removed on every device and node that syncs this profile.', ...(space.hasUnread(rid) ? [STALE_NOTICE] : [])], { ok: 'Delete', danger: true })) {
             await space.remove(rid); toast('Deleted'); go(`#/p/${space.id}/k/${r.kind}`);
           }
         }, { kind: 'ghost', iconName: 'trash' })) : null),

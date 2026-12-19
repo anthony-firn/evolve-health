@@ -2,7 +2,7 @@
 import { fill, h, icon, button, field, toast, clear, confirmDialog, downloadBlob, copyText, spinner } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
 import { presetsFor, presetById, proposal, GUARDED_NOTICE, USE_NOTICE } from '../../health/presets.mjs';
-import { KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, recordTitle, recordSub, fmtDate, fmtSize } from '../../health/model.mjs';
+import { KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, recordTitle, recordSub, fmtDate, fmtSize, STALE_NOTICE } from '../../health/model.mjs';
 import { sealShare, shareUrl, shareCode, shareFile, cleanRecord, pinProof, pinProofHash, INLINE_LIMIT } from '../../share/package.mjs';
 import { b64url, randomId } from '../../lib/bytes.mjs';
 import { qrSvg, fitsQr } from '../qr-svg.mjs';
@@ -237,7 +237,7 @@ export async function shareHistory(app, space) {
           }, { small: true, iconName: 'eye' }) : null,
           d.link && st === 'Active' ? button('Copy link', () => copyText(d.link, 'Link copied'), { small: true, iconName: 'copy' }) : null,
           d.method === 'hosted' && st === 'Active' && s.author === me ? button('Withdraw', async () => {
-            if (!await confirmDialog('Withdraw this share?', 'The link stops working right away. Anything they already downloaded or printed stays with them.', { ok: 'Withdraw', danger: true })) return;
+            if (!await confirmDialog('Withdraw this share?', ['The link stops working right away. Anything they already downloaded or printed stays with them.', ...(space.hasUnread(s.rid) ? [STALE_NOTICE] : [])], { ok: 'Withdraw', danger: true })) return;
             try { await app.vault.withdrawShare(d.node, d.nodeId); } catch (err) { if (!/expired|withdrawn|not found/i.test(err.message)) { toast(err.message, 'error'); return; } }
             try { await space.put('share', { ...d, withdrawn: true, withdrawnAt: Date.now() }, s.rid); toast('Withdrawn'); } catch (err) { toast(`Withdrawn, but the share history could not be updated (${err.message})`, 'error'); }
           }, { small: true, kind: 'danger', iconName: 'x' }) : null));
