@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { importFile, dedupe } from '../web/src/health/import.mjs';
-import { decodeCard, verifyCard, deflateRaw } from '../web/src/health/shc.mjs';
+import { decodeCard, verifyCard, deflateRaw, inflateRaw } from '../web/src/health/shc.mjs';
 import { readZip } from '../web/src/health/zip.mjs';
 import { parseXml } from '../web/src/health/xml.mjs';
 import { parseTranscript, highlights, followUpDate } from '../web/src/health/transcript.mjs';
@@ -97,15 +97,16 @@ test('C-CDA: sections, narrative references, negation, no-value results and no D
   assert.throws(() => parseXml('<a><b></a>'), /Mismatched/);
 });
 
-test('ZIP archives (portal downloads) are read entry by entry', async () => {
+/** A deflated ZIP of `[name, bytes]` pairs; `declared` overrides the size the directory states. */
+async function makeZip(list, declared) {
   const entry = async (name, data) => {
     const comp = await deflateRaw(data);
     const n = utf8(name);
     const local = new Uint8Array(30 + n.length); const lv = new DataView(local.buffer);
     lv.setUint32(0, 0x04034b50, true); lv.setUint16(8, 8, true); lv.setUint32(18, comp.length, true); lv.setUint32(22, data.length, true); lv.setUint16(26, n.length, true); local.set(n, 30);
-    return { name: n, local, comp, size: data.length };
+    return { name: n, local, comp, size: declared ?? data.length };
   };
-  const files = [await entry('IHE_XDM/SUBSET01/DOC0001.XML', utf8(CCDA)), await entry('IHE_XDM/SUBSET01/STYLE.XSL', utf8('<xsl/>'))];
+  const files = await Promise.all(list.map(([name, data]) => entry(name, data)));
   const parts = []; const central = []; let offset = 0;
   for (const f of files) {
     parts.push(f.local, f.comp);
@@ -116,11 +117,36 @@ test('ZIP archives (portal downloads) are read entry by entry', async () => {
   const cd = concat(...central);
   const end = new Uint8Array(22); const ev = new DataView(end.buffer);
   ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, files.length, true); ev.setUint16(10, files.length, true); ev.setUint32(12, cd.length, true); ev.setUint32(16, offset, true);
-  const zip = concat(...parts, cd, end);
+  return concat(...parts, cd, end);
+}
+
+test('ZIP archives (portal downloads) are read entry by entry', async () => {
+  const zip = await makeZip([['IHE_XDM/SUBSET01/DOC0001.XML', utf8(CCDA)], ['IHE_XDM/SUBSET01/STYLE.XSL', utf8('<xsl/>')]]);
   assert.equal((await readZip(zip)).length, 2);
   const r = await importFile({ name: 'record.zip', bytes: zip });
   assert.equal(r.profile.name, 'Ana Lopez');
   assert.ok(r.records.some((x) => x.kind === 'medication'));
+});
+
+test('decompression is capped: ZIP entries, nested archives, health cards and share packages', async () => {
+  // The audit's proof: an entry that declares 10 bytes and inflates to 20 MiB.
+  await assert.rejects(readZip(await makeZip([['a.xml', new Uint8Array(20 * 1024 * 1024)]], 10), { maxBytes: 1000 }), /too large/);
+  await assert.rejects(inflateRaw(await deflateRaw(new Uint8Array(5000)), 1000), /too large/);
+  // Archives are opened two levels deep and no further (a ZIP can contain itself).
+  let zip = await makeZip([['patient.json', utf8(JSON.stringify(shcBundle))]]);
+  zip = await makeZip([['inner.zip', zip]]);
+  assert.equal((await importFile({ name: 'outer.zip', bytes: zip })).profile.name, 'Sam Anyperson');
+  zip = await makeZip([['deeper.zip', zip]]);
+  const deep = await importFile({ name: 'outer.zip', bytes: zip });
+  assert.equal(deep.profile.name, undefined);
+  assert.match(deep.notes.join(' '), /archive/);
+  // A health card whose payload inflates past the limit.
+  const card = [{ zip: 'DEF', alg: 'ES256', kid: 'k' }, null, 'sig'];
+  card[1] = await deflateRaw(new Uint8Array(8 * 1024 * 1024).fill(32));
+  await assert.rejects(decodeCard(`${b64url(utf8(JSON.stringify(card[0])))}.${b64url(card[1])}.c2ln`), /too large/);
+  // A share package that inflates past what the viewer will open.
+  const huge = await sealShare({ v: 1, kind: 'evolve-health-share', id: 'x', records: [], files: {}, pad: 'a'.repeat(3 * 1024 * 1024) });
+  await assert.rejects(openShare(huge.bytes, huge.secret, null, { maxBytes: 1024 * 1024 }), /too large/);
 });
 
 test('share packages: link round trip, PIN, wrong PIN, tampering and file codes', async () => {

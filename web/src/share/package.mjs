@@ -9,6 +9,7 @@ import { deflateRaw, inflateRaw } from '../health/shc.mjs';
 
 const VERSION = 1;
 export const INLINE_LIMIT = 60000; // characters of link a browser and most chat apps accept
+const OPEN_LIMIT = 256 * 1024 * 1024; // largest package a viewer inflates (a node accepts 64 MiB sealed)
 
 async function shareKey(secret, pin, salt) {
   const extra = pin ? await argon2id(utf8(String(pin).replace(/\s/g, '')), salt, PIN_KDF, 32) : new Uint8Array();
@@ -26,12 +27,12 @@ export async function sealShare(pkg, { pin } = {}) {
 
 export const needsPin = (bytes) => bytes[1] === 1;
 
-export async function openShare(bytes, secret, pin) {
+export async function openShare(bytes, secret, pin, { maxBytes = OPEN_LIMIT } = {}) {
   if (bytes[0] !== VERSION) throw new Error('This share was made by a newer version of Evolve Health');
   const header = bytes.subarray(0, 18);
   if (needsPin(bytes) && !pin) throw new PinRequired();
   const plain = await open(await shareKey(secret, needsPin(bytes) ? pin : null, header.subarray(2)), bytes.subarray(18), header);
-  const pkg = JSON.parse(fromUtf8(await inflateRaw(unpad(plain))));
+  const pkg = JSON.parse(fromUtf8(await inflateRaw(unpad(plain), maxBytes)));
   if (pkg.kind !== 'evolve-health-share') throw new Error('Not an Evolve Health share');
   return pkg;
 }

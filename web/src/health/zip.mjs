@@ -24,12 +24,15 @@ export async function readZip(bytes, { maxEntries = 500, maxBytes = 200 * 1024 *
     const name = fromUtf8(bytes.subarray(at + 46, at + 46 + nameLen));
     at += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue;
-    total += size;
-    if (total > maxBytes) throw new Error('This archive is too large to import');
+    if (total + size > maxBytes) throw new Error('This archive is too large to import');
     const dataStart = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
     const raw = bytes.subarray(dataStart, dataStart + compressed);
     if (method !== 0 && method !== 8) continue;
-    out.push({ name, bytes: method === 0 ? raw.slice() : await inflateRaw(raw) });
+    // The sizes in the directory are the archive's claim; the limit applies to what actually comes out.
+    const data = method === 0 ? raw.slice() : await inflateRaw(raw, maxBytes - total);
+    total += data.length;
+    if (total > maxBytes) throw new Error('This archive is too large to import');
+    out.push({ name, bytes: data });
   }
   return out;
 }

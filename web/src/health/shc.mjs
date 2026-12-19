@@ -1,14 +1,25 @@
 // SMART Health Cards: the signed QR vaccination and lab cards issued by US pharmacies, states and
 // health systems. Decoding is offline; checking the issuer's signature needs one request to the
 // issuer's public key file, so it only happens when the person asks for it.
-import { fromB64url, utf8, fromUtf8 } from '../lib/bytes.mjs';
+import { fromB64url, utf8, fromUtf8, concat } from '../lib/bytes.mjs';
 import { resourcesFrom } from './fhir.mjs';
 
 export const looksLikeShc = (text) => /^\s*shc:\//.test(text) || /"verifiableCredential"/.test(text.slice(0, 2000));
 
-export async function inflateRaw(bytes) {
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+const CARD_BYTES = 4 * 1024 * 1024;
+
+/** Inflate, stopping as soon as the output passes `maxBytes`: a small input can expand a thousandfold. */
+export async function inflateRaw(bytes, maxBytes = 64 * 1024 * 1024) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const parts = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return concat(...parts);
+    size += value.length;
+    if (size > maxBytes) { await reader.cancel().catch(() => {}); throw new Error('This file expands to more than Evolve Health will open (too large)'); }
+    parts.push(value);
+  }
 }
 
 export async function deflateRaw(bytes) {
@@ -38,7 +49,7 @@ export async function decodeCard(jws) {
   if (!h || !p || !s) throw new Error('This card is not a signed SMART Health Card');
   const header = JSON.parse(fromUtf8(fromB64url(h)));
   const raw = fromB64url(p);
-  const payload = JSON.parse(fromUtf8(header.zip === 'DEF' ? await inflateRaw(raw) : raw));
+  const payload = JSON.parse(fromUtf8(header.zip === 'DEF' ? await inflateRaw(raw, CARD_BYTES) : raw));
   const bundle = payload.vc?.credentialSubject?.fhirBundle;
   if (!bundle) throw new Error('The card does not contain health data');
   return { header, payload, issuer: payload.iss, issuedAt: payload.nbf ? new Date(payload.nbf * 1000).toISOString() : null, resources: resourcesFrom(JSON.stringify(bundle)), jws };

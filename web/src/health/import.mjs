@@ -10,9 +10,11 @@ const DOC_TYPES = /^(application\/pdf|image\/)/;
 const guessType = (name) => ({ pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', webp: 'image/webp', gif: 'image/gif', txt: 'text/plain', xml: 'text/xml', json: 'application/json' }[name.split('.').pop().toLowerCase()] || 'application/octet-stream');
 
 /**
+ * `budget` is shared by archives inside archives: two levels are opened, and the entry and byte limits
+ * count across all of them.
  * @returns {Promise<{profile: object, records: Array<{kind, data, file?}>, skipped: object, cards: Array, notes: string[]}>}
  */
-export async function importFile({ name, type, bytes }) {
+export async function importFile({ name, type, bytes }, budget = { depth: 0, entries: 500, bytes: 200 * 1024 * 1024 }) {
   type = type || guessType(name);
   const result = { profile: {}, records: [], skipped: {}, cards: [], notes: [] };
   const merge = (r) => {
@@ -23,13 +25,20 @@ export async function importFile({ name, type, bytes }) {
   const source = (extra = {}) => ({ type: extra.type || 'file', name, at: new Date().toISOString().slice(0, 10), ...extra });
 
   if (isZip(bytes)) {
-    for (const entry of await readZip(bytes)) {
-      if (/(^|\/)(__MACOSX|\.)/.test(entry.name) || /\.(xsl|css|htm|html)$/i.test(entry.name)) continue;
-      const inner = await importFile({ name: entry.name.split('/').pop(), type: guessType(entry.name), bytes: entry.bytes });
-      merge(inner);
-      result.cards.push(...inner.cards);
-      result.notes.push(...inner.notes);
-    }
+    if (budget.depth >= 2) { result.notes.push(`${name}: not opened (an archive inside an archive inside an archive)`); return result; }
+    const entries = await readZip(bytes, { maxEntries: budget.entries, maxBytes: budget.bytes });
+    budget.entries -= entries.length;
+    budget.bytes -= entries.reduce((n, e) => n + e.bytes.length, 0);
+    budget.depth++;
+    try {
+      for (const entry of entries) {
+        if (/(^|\/)(__MACOSX|\.)/.test(entry.name) || /\.(xsl|css|htm|html)$/i.test(entry.name)) continue;
+        const inner = await importFile({ name: entry.name.split('/').pop(), type: guessType(entry.name), bytes: entry.bytes }, budget);
+        merge(inner);
+        result.cards.push(...inner.cards);
+        result.notes.push(...inner.notes);
+      }
+    } finally { budget.depth--; }
     return result;
   }
   if (DOC_TYPES.test(type)) {
