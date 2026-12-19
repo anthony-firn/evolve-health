@@ -71,6 +71,27 @@ test('one bad operation in a batch is skipped; the rest are stored', async () =>
   assert.deepEqual([res.added, res.rejected], [1, 3]);
 });
 
+test('a sync asked for while one is running returns after a run that includes what was saved before', async () => {
+  const { url } = await node();
+  const v = await person('Ora');
+  await v.addNode(url);
+  // Hold every run at its last step, after it has read which profiles there are.
+  let reached, release;
+  const atInbox = new Promise((r) => { reached = r; });
+  const gate = new Promise((r) => { release = r; });
+  const processInbox = v.processInbox.bind(v);
+  v.processInbox = async (u) => { reached(); await gate; return processInbox(u); };
+  const first = v.syncAll();
+  await atInbox;
+  const space = await v.createProfile({ kind: 'person', name: 'Ora' });
+  const joined = v.syncAll();
+  release();
+  await joined;
+  const onNode = await v.client(url).request('GET', `/v1/spaces/${space.id}`, { session: v.session }); // 404 if the profile is not there
+  assert.equal(onNode.seq, (await v.db.getOps(space.id)).length, 'with all its operations');
+  await first;
+});
+
 test('hosted shares with a PIN: the node checks the PIN and deletes the share after 5 wrong tries', async () => {
   const { url } = await node();
   const v = await person('Pia');

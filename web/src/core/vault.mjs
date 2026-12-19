@@ -43,6 +43,7 @@ export class Vault {
     this.listeners = new Set();
     this.nodeStatus = new Map();
     this.syncing = null;
+    this.followUp = null;
     this.timer = null;
     this.relayOff = null;
   }
@@ -285,7 +286,12 @@ export class Vault {
 
   async syncAll() {
     if (!this.session) return;
-    if (this.syncing) { this.again = true; return this.syncing; }
+    if (this.syncing) {
+      // The run going now may have read the profiles before this call: wait for one more after it, so
+      // whatever was saved before the call is synced when it returns.
+      const next = () => { this.followUp = null; return this.syncAll(); };
+      return (this.followUp ??= this.syncing.then(next, next));
+    }
     const session = this.session;
     this.syncing = (async () => {
       const refused = await this.loadNewSpaces(); // profiles in the keyring that are not on this device yet
@@ -311,10 +317,7 @@ export class Vault {
       }
       this.emit('sync');
     })();
-    try { await this.syncing; } finally {
-      this.syncing = null;
-      if (this.again) { this.again = false; this.scheduleSync(200); }
-    }
+    try { await this.syncing; } finally { this.syncing = null; }
   }
 
   async syncAccount(url) {
