@@ -68,7 +68,7 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
   function allowed(ip) {
     const now = Date.now();
     const b = buckets.get(ip) || { tokens: rateLimit, at: now };
-    b.tokens = Math.min(rateLimit, b.tokens + ((now - b.at) / 60000) * rateLimit);
+    b.tokens = Math.min(rateLimit, b.tokens + (Math.max(0, now - b.at) / 60000) * rateLimit); // a clock set back takes nothing away
     b.at = now;
     buckets.set(ip, b);
     if (buckets.size > 10000) for (const [k, v] of buckets) if (now - v.at > 60000) buckets.delete(k); // idle a minute: full again

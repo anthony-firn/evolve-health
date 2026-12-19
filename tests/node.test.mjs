@@ -561,6 +561,15 @@ test('behind a trusted proxy, rate limits key on the client address it reports',
   assert.deepEqual(await statuses((await node({ rateLimit: 2 })).url, [a, a, b]), [200, 200, 429], 'off by default: the header is ignored');
 });
 
+test('a node clock set back does not lock out addresses the node has already seen', async (t) => {
+  const { url } = await node({ rateLimit: 60 });
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  assert.equal((await fetch(`${url}/v1/info`)).status, 200);
+  clock -= 10 * 60000;
+  assert.equal((await fetch(`${url}/v1/info`)).status, 200);
+});
+
 test('managers can add helpers but not other managers; owners can', async () => {
   const { url } = await node();
   const owner = await person('Ida');
