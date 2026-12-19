@@ -176,6 +176,38 @@ test('a node refuses a signed change it has already seen; reads may repeat', asy
   assert.deepEqual([(await n.handle(read)).status, (await n.handle(read)).status], [200, 200]);
 });
 
+test('a change sent again within the same millisecond is answered, while a resent request is still refused', async (t) => {
+  const { url } = await node({ registration: 'code', registrationCodes: ['let-me-in'] });
+  const v = await person('Ivy');
+  const sent = [];
+  const send = globalThis.fetch;
+  t.mock.method(globalThis, 'fetch', (...args) => { sent.push(args); return send(...args); });
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now); // the client and the node read one stopped clock
+  for (const n of [1, 2, 3]) await assert.rejects(v.syncAccount(url), /registration code/, `try ${n}`);
+  const resent = await send(...sent.at(-1));
+  assert.equal(resent.status, 401);
+  assert.match((await resent.json()).error, /already used/);
+});
+
+test('request times never repeat, and follow the clock when it is set back', async (t) => {
+  const v = await person('Jo');
+  const times = [];
+  t.mock.method(globalThis, 'fetch', async (u, init) => {
+    times.push(Number(/,t=(\d+),/.exec(init.headers.authorization)[1]));
+    return new Response('{}', { headers: { 'content-type': 'application/json' } });
+  });
+  let clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  const del = () => v.client('http://localhost:1').request('DELETE', `/v1/shares/${'a'.repeat(16)}`, { session: v.session });
+  await del();
+  await del();
+  assert.ok(times[1] > times[0], 'the same request twice in one millisecond is signed with two times');
+  clock -= 10 * 60000;
+  await del();
+  assert.equal(times[2], clock, 'not stamped ahead of a clock that was set back');
+});
+
 test('nodes advertise the share PIN check, and PIN shares are published only to nodes that do', async () => {
   const { url } = await node();
   const info = await (await fetch(`${url}/v1/info`)).json();
