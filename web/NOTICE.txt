@@ -19,6 +19,10 @@ and from the Rust standard library, including its WebAssembly memory allocator, 
   Rust standard library  MIT OR Apache-2.0
   dlmalloc               MIT OR Apache-2.0
 
+The source of these crates is in crates/argon2-wasm/vendor, unchanged from crates.io and each with its own
+licence files, together with three crates that are not part of the module (cpufeatures, libc and
+version_check, MIT OR Apache-2.0, used only on the build machine or not at all); THIRD_PARTY.json lists them.
+
 Where a crate is offered under MIT OR Apache-2.0, it is used here under the MIT License.
 
 MIT License, for every crate above except subtle:

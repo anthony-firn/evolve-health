@@ -1,0 +1,2 @@
+# Vendored crates keep their exact bytes: cargo checks them against .cargo-checksum.json.
+crates/argon2-wasm/vendor/** -text

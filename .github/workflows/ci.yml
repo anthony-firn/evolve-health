@@ -44,8 +44,10 @@ jobs:
         run: |
           rustup toolchain install
           rustc --version
+      - name: The vendored crates are the crates.io packages pinned in Cargo.lock, file for file
+        run: python3 tools/check_vendor.py --registry
       # No cache: every run builds from scratch, so a restored target directory never stands in for a rebuild.
-      - name: Rust tests (RFC 9106 vector), then build the module with tools/build_wasm.sh
+      - name: Rust tests (RFC 9106 vector), then build the module offline with tools/build_wasm.sh
         id: build
         run: tools/build_wasm.sh "$RUNNER_TEMP/argon2.wasm"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

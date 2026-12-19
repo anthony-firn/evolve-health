@@ -138,8 +138,10 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (needs rustup; uses the
 ```
 
 `web/src/lib/argon2.wasm` is the only compiled file, and its build is reproducible: the script accepts only the
-pinned toolchain, enforces `Cargo.lock`, runs no optimizer afterwards and rewrites the build machine's paths
-to fixed names. To check the committed module, run it; `git status` should show no change (CI checks this
+pinned toolchain, enforces `Cargo.lock`, builds offline from the crates in `crates/argon2-wasm/vendor`
+(crates.io's files unchanged; `python3 tools/check_vendor.py --registry` compares them, and
+[THIRD_PARTY.json](THIRD_PARTY.json) records them), runs no optimizer afterwards and rewrites the build machine's
+paths to fixed names. To check the committed module, run it; `git status` should show no change (CI checks this
 on Linux x86-64; other hosts have not been tried).
 
 | Path | |
@@ -176,9 +178,10 @@ on Linux x86-64; other hosts have not been tried).
 - `tests/qr.test.mjs`: the QR encoder matches, module for module, 76 matrices recorded from the `qrcode` package
   (`tests/qr-vectors.json` says how).
 - `tests/browser_test.py`: the whole flow in Chrome against a node, including recording with a fake microphone.
-- CI (Linux x86-64) builds `web/src/lib/argon2.wasm` twice with `tools/build_wasm.sh`, from different
-  directories and cargo homes, and fails if either build differs from the committed file by a byte or holds a
-  path of the build machine; the Argon2id tests then run against that build.
+- CI (Linux x86-64) checks the vendored crates against crates.io, then builds `web/src/lib/argon2.wasm` twice
+  with `tools/build_wasm.sh`, offline, from different directories and cargo homes, and fails if either build
+  differs from the committed file by a byte or holds a path of the build machine; the Argon2id tests then run
+  against that build.
 
 During development the importers were also run against the official SMART Health Cards spec examples
 (signatures verified with the spec issuer's keys) and HL7's C-CDA example documents. The HL7 FHIR

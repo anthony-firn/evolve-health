@@ -1,0 +1,7 @@
+# Build from the crates vendored in vendor/ (cargo vendor --locked --versioned-dirs), never from the network.
+# tools/check_vendor.py compares them with crates.io; tools/build_wasm.sh builds with --offline --locked.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"
