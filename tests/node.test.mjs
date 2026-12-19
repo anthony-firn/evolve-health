@@ -190,11 +190,12 @@ test('a change sent again within the same millisecond is answered, while a resen
   assert.match((await resent.json()).error, /already used/);
 });
 
-test('request times never repeat, and follow the clock when it is set back', async (t) => {
+test('request times count up within a second of the clock, and follow it when it is set back further', async (t) => {
   const v = await person('Jo');
   const times = [];
   t.mock.method(globalThis, 'fetch', async (u, init) => {
-    times.push(Number(/,t=(\d+),/.exec(init.headers.authorization)[1]));
+    const [, acct, time] = /acct=([\w-]+),t=(\d+),/.exec(init.headers.authorization);
+    if (acct === v.session.acct) times.push(Number(time)); // not other tests' vaults syncing meanwhile
     return new Response('{}', { headers: { 'content-type': 'application/json' } });
   });
   let clock = Date.now();
@@ -206,6 +207,12 @@ test('request times never repeat, and follow the clock when it is set back', asy
   clock -= 10 * 60000;
   await del();
   assert.equal(times[2], clock, 'not stamped ahead of a clock that was set back');
+  clock -= 500;
+  await del();
+  assert.equal(times[3], times[2] + 1, 'a step back of a second or less keeps counting up');
+  times.length = 0;
+  for (let i = 0; i < 1100; i++) await del();
+  assert.equal(Math.max(...times) - clock, 1001, 'never more than about a second ahead of the clock');
 });
 
 test('nodes advertise the share PIN check, and PIN shares are published only to nodes that do', async () => {
