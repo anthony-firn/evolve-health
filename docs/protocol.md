@@ -29,7 +29,8 @@ A profile has a random 128-bit id and one AES key per epoch.
 - `c = AES-GCM(key[epoch], padded op, aad = "EHop1|space|id|epoch|author")`
 - `sig = Ed25519(author, "EHop1|space|id|epoch|author|" + c)`
 
-State is, per `rid`, the operation with the greatest `hlc`.
+State is, per `rid`, the operation with the greatest `hlc`. Clients check every operation on its own and skip
+any that is malformed (`rid` and `kind` strings, `hlc` in the format above, `data` an object unless `del`).
 
 **Files**: per-file random key; chunk *i* of *n* (262,140 bytes before padding) sealed with
 `aad = "EHblob1|i|n"`; stored at SHA-256(ciphertext). The record holds `{ k, h: [hashes], size, type, name }`.
@@ -96,7 +97,7 @@ the node accepts timestamps within 5 minutes.
 | `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership |
 | `GET /v1/spaces/:space` | members | membership and sequence number |
 | `DELETE /v1/spaces/:space` | owner | erase the profile from the node |
-| `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership |
+| `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership; failures are skipped and counted (`{ added, rejected, seq }`) |
 | `GET /v1/spaces/:space/ops?after=n` | members | `{ ops, next, more }` in node order |
 | `POST /v1/spaces/:space/blobs` | members | `{ hashes }` → `{ missing }` |
 | `PUT` · `GET /v1/spaces/:space/blobs/:hash` | helpers and above · members | chunk must hash to its name |

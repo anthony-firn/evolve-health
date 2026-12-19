@@ -91,14 +91,14 @@ export async function sign(privateKey, data) {
 
 const verifyKeys = new Map();
 export async function verify(pubRaw, signature, data) {
-  const id = typeof pubRaw === 'string' ? pubRaw : b64url(pubRaw);
-  let key = verifyKeys.get(id);
-  if (!key) {
-    key = await subtle.importKey('raw', typeof pubRaw === 'string' ? fromB64url(pubRaw) : pubRaw, { name: 'Ed25519' }, false, ['verify']);
-    if (verifyKeys.size > 512) verifyKeys.clear();
-    verifyKeys.set(id, key);
-  }
   try {
+    const id = typeof pubRaw === 'string' ? pubRaw : b64url(pubRaw);
+    let key = verifyKeys.get(id);
+    if (!key) {
+      key = await subtle.importKey('raw', typeof pubRaw === 'string' ? fromB64url(pubRaw) : pubRaw, { name: 'Ed25519' }, false, ['verify']);
+      if (verifyKeys.size > 512) verifyKeys.clear();
+      verifyKeys.set(id, key);
+    }
     return await subtle.verify({ name: 'Ed25519' }, key, typeof signature === 'string' ? fromB64url(signature) : signature, asBytes(data));
   } catch {
     return false;

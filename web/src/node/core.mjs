@@ -297,13 +297,15 @@ export class StorageNode {
     if (!Array.isArray(ops) || ops.length > 500) throw new HttpError(400, 'Send between 1 and 500 operations');
     const doc = rec.membership;
     const keyOf = (acct) => (doc.members.find((m) => m.acct === acct) || doc.former?.find((m) => m.acct === acct))?.signPub;
+    // Each envelope is checked on its own: one malformed or unsigned operation is skipped and counted,
+    // so it cannot block the rest of a device's backlog.
     const valid = [];
+    let rejected = 0;
     for (const env of ops) {
-      if (!env || env.space !== space || !ID.test(env.id || '') || typeof env.c !== 'string' || typeof env.sig !== 'string') throw new HttpError(400, 'Malformed operation');
-      if (env.c.length > this.config.maxOpBytes) throw new HttpError(413, 'Operation too large');
-      const pub = keyOf(env.author);
-      const signed = `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}|${env.c}`;
-      if (!pub || !await verify(pub, env.sig, signed)) throw new HttpError(403, 'Operation not signed by a member');
+      const shaped = env && env.space === space && typeof env.id === 'string' && ID.test(env.id) && typeof env.c === 'string'
+        && typeof env.sig === 'string' && env.c.length <= this.config.maxOpBytes;
+      const pub = shaped && keyOf(env.author);
+      if (!pub || !await verify(pub, env.sig, `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}|${env.c}`)) { rejected++; continue; }
       valid.push({ v: env.v, space, id: env.id, epoch: env.epoch, author: env.author, c: env.c, sig: env.sig });
     }
     return this.locked(`space/${space}`, async () => {
@@ -323,7 +325,7 @@ export class StorageNode {
       }
       current.bytes += bytes;
       await this.kv.putJSON(`space/${space}`, current);
-      return json(200, { added, seq: current.seq });
+      return json(200, { added, rejected, seq: current.seq });
     });
   }
 

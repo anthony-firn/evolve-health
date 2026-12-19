@@ -3,7 +3,7 @@
 // state is the newest operation per record (last-writer-wins on a hybrid logical clock), so
 // devices and storage nodes can exchange operations in any order and still agree.
 import { b64url, fromB64url, utf8, fromUtf8, randomId, concat } from '../lib/bytes.mjs';
-import { aesKey, seal, open, sign, verify, pad, unpad, sha256, DecryptError } from '../lib/crypto.mjs';
+import { aesKey, seal, open, sign, verify, pad, unpad, sha256 } from '../lib/crypto.mjs';
 import { ROLES } from './membership.mjs';
 
 export class Clock {
@@ -22,6 +22,17 @@ export class Clock {
 
 const opAad = (env) => `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}`;
 const opSigned = (env) => `${opAad(env)}|${env.c}`;
+
+// Operations come from other people's devices, so every field is checked before it is used.
+const OP_ID = /^[A-Za-z0-9_-]{16,64}$/;
+const HLC = /^[0-9a-z]{9}\.[0-9a-z]{4}\.[A-Za-z0-9_-]{1,64}$/;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
+const wellFormed = (env) => text(env.id, 64) && OP_ID.test(env.id) && Number.isSafeInteger(env.epoch) && env.epoch > 0
+  && text(env.author, 64) && typeof env.c === 'string' && typeof env.sig === 'string';
+/** A whole record, or a deletion, stamped with a clock reading. */
+const validOp = (op) => isObject(op) && text(op.rid, 128) && text(op.kind, 64) && text(op.hlc, 80) && HLC.test(op.hlc)
+  && (op.del === true || (!op.del && isObject(op.data)));
 export const CHUNK = 262140; // padded chunks are exactly 256 KiB
 
 export class Space {
@@ -47,7 +58,7 @@ export class Space {
 
   async key(epoch) {
     if (!this.keys.has(epoch)) {
-      const raw = this.rawKeys[epoch];
+      const raw = Object.hasOwn(this.rawKeys, epoch) ? this.rawKeys[epoch] : null;
       if (!raw) return null;
       this.keys.set(epoch, await aesKey(fromB64url(raw)));
     }
@@ -72,21 +83,27 @@ export class Space {
     return this;
   }
 
-  /** Verify, decrypt and fold operations. Unknown authors and bad signatures are dropped. */
+  /** The operation inside `env`, or null when it is malformed, not signed by a member or unreadable. */
+  async read(env) {
+    if (!wellFormed(env)) return null;
+    try {
+      const pub = this.authorKey(env.author);
+      const key = await this.key(env.epoch);
+      if (!pub || !key || !await verify(pub, env.sig, opSigned(env))) return null;
+      const op = JSON.parse(fromUtf8(unpad(await open(key, fromB64url(env.c), opAad(env)))));
+      return validOp(op) ? op : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Verify, decrypt and fold operations. Bad ones are counted and skipped one by one, never fatal. */
   async ingest(envs) {
     const changed = new Set();
     for (const env of envs) {
-      if (this.seen.has(env.id) || env.space !== this.id) continue;
-      const pub = this.authorKey(env.author);
-      const key = await this.key(env.epoch);
-      if (!pub || !key || !await verify(pub, env.sig, opSigned(env))) { this.rejected++; continue; }
-      let op;
-      try {
-        op = JSON.parse(fromUtf8(unpad(await open(key, fromB64url(env.c), opAad(env)))));
-      } catch (err) {
-        if (!(err instanceof DecryptError)) throw err;
-        this.rejected++; continue;
-      }
+      if (!isObject(env) || env.space !== this.id || this.seen.has(env.id)) continue;
+      const op = await this.read(env);
+      if (!op) { this.rejected++; continue; }
       this.seen.add(env.id);
       this.clock.observe(op.hlc);
       const current = this.records.get(op.rid);

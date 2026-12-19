@@ -181,7 +181,7 @@ export class Vault {
     return [...this.spaces.values()].map((space) => ({
       id: space.id, space, kind: space.membership.kind, role: space.role,
       owner: space.membership.owner, mine: space.membership.owner === this.session.acct,
-      name: space.profile.name || 'Unnamed',
+      name: String(space.profile.name || 'Unnamed'),
     })).sort((a, b) => (a.mine === b.mine ? 0 : a.mine ? -1 : 1) || (a.kind === b.kind ? 0 : a.kind === 'person' ? -1 : 1) || a.name.localeCompare(b.name));
   }
 

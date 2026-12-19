@@ -50,6 +50,19 @@ test('quota is enforced per owner', async () => {
   assert.match(v.nodeStatus.get(url).error, /quota/i);
 });
 
+test('one bad operation in a batch is skipped; the rest are stored', async () => {
+  const { url } = await node();
+  const v = await person('Ned');
+  await v.addNode(url);
+  const space = await v.createProfile({ kind: 'person', name: 'Ned' });
+  await v.syncAll();
+  await space.put('note', { title: 'fresh' });
+  const { lseq, ...env } = (await v.db.getOps(space.id)).at(-1);
+  const forged = { ...env, id: 'AAAAAAAAAAAAAAAAAAAAAA', sig: (env.sig[0] === 'A' ? 'B' : 'A') + env.sig.slice(1) };
+  const res = await v.client(url).request('POST', `/v1/spaces/${space.id}/ops`, { session: v.session, body: { ops: [forged, null, { ...env, id: 7 }, env] } });
+  assert.deepEqual([res.added, res.rejected], [1, 3]);
+});
+
 test('managers can add helpers but not other managers; owners can', async () => {
   const { url } = await node();
   const owner = await person('Ida');

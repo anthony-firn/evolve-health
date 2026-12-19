@@ -4,7 +4,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { argon2idInline } from '../web/src/lib/kdf.mjs';
-import { hex, utf8 } from '../web/src/lib/bytes.mjs';
+import { hex, utf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
+import { aesKey, seal, sign, pad } from '../web/src/lib/crypto.mjs';
 import { Vault } from '../web/src/core/vault.mjs';
 import { parseKit, kitLink, passphraseStrength, suggestPassphrase } from '../web/src/core/account.mjs';
 import { createServer } from '../node/server.mjs';
@@ -35,6 +36,16 @@ async function account(name) {
   await vault.create({ name, passphrase: `${name} correct horse battery staple`, kdf: FAST });
   return vault;
 }
+
+/** An operation signed by `session` around any plaintext, as a buggy or hostile member's device could write it. */
+async function rawOp(session, space, plaintext, { epoch = 1, key = 1, c } = {}) {
+  const env = { v: 1, space: space.id, id: randomId(16), epoch, author: session.acct };
+  const aad = `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}`;
+  env.c = c ?? b64url(await seal(await aesKey(fromB64url(space.rawKeys[key])), plaintext, aad));
+  env.sig = b64url(await sign(session.signer, `${aad}|${env.c}`));
+  return env;
+}
+const opBytes = (op) => pad(utf8(JSON.stringify(op)));
 
 test('Argon2id WebAssembly matches the RFC 9106 test vector', async () => {
   const tag = await argon2idInline(new Uint8Array(32).fill(1), new Uint8Array(16).fill(2), { m: 32, t: 3, p: 4 }, 32,
@@ -76,6 +87,42 @@ test('operations are opaque, padded and rejected when tampered with', async () =
   const before = space.rejected;
   await space.ingest([forged]);
   assert.equal(space.rejected, before + 1);
+  vault.lock();
+});
+
+test('malformed operations are skipped one by one, and a vault that already holds them opens', async () => {
+  const vault = await account('Gus');
+  const acct = vault.session.acct;
+  const space = await vault.createProfile({ kind: 'person', name: 'Gus' });
+  await space.put('allergy', { substance: 'Latex' });
+  const hlc = space.get('profile').hlc;
+  const s = vault.session;
+  const bad = [
+    await rawOp(s, space, opBytes({ rid: 'a', kind: 'note', data: {} })), // no clock
+    await rawOp(s, space, opBytes(null)),
+    await rawOp(s, space, pad(utf8('not json'))),
+    await rawOp(s, space, utf8('unpadded')),
+    await rawOp(s, space, opBytes({ rid: 'b', kind: 'note', data: null, hlc })), // no data and not a deletion
+    await rawOp(s, space, opBytes({ rid: 'c', kind: 'note', data: {}, hlc: '~' })),
+    await rawOp(s, space, opBytes({ rid: 'd', kind: 'note', data: {}, hlc: 7 })),
+    await rawOp(s, space, opBytes({ rid: 'e', kind: 'note', data: {}, hlc }), { epoch: '__proto__' }),
+    await rawOp(s, space, null, { c: 'not base64!' }),
+    { ...(await rawOp(s, space, opBytes({ rid: 'f', kind: 'note', data: {}, hlc }))), id: ['AAAAAAAAAAAAAAAAAAAAAA'] },
+  ];
+  const before = space.rejected;
+  await space.ingest(bad);
+  assert.equal(space.rejected, before + bad.length);
+  await vault.db.addOps(space.id, bad);
+  vault.lock();
+  await vault.unlock(acct, 'Gus correct horse battery staple');
+  const reopened = vault.profiles()[0].space;
+  assert.equal(reopened.list('allergy')[0].data.substance, 'Latex');
+  assert.equal(reopened.rejected, bad.length);
+  for (const rid of ['a', 'b', 'c', 'd', 'e', 'f']) assert.equal(reopened.get(rid), null);
+  // A well-formed record with an odd field type must not break the profile list either.
+  await vault.createProfile({ kind: 'pet', name: 'Rex' });
+  await reopened.put('profile', { name: 42 }, 'profile');
+  assert.deepEqual(vault.profiles().map((p) => p.name).sort(), ['42', 'Rex']);
   vault.lock();
 });
 
