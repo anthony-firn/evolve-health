@@ -1,6 +1,7 @@
-// The page a professional opens. No account, no install: the key is in the link's #fragment,
-// decryption happens here, and nothing decrypted is sent anywhere (a hosted share is fetched from
-// the node named in the link, with a proof of the PIN if it has one).
+// The page a professional opens. No account, no install: the key is in the link's #fragment, or
+// in the share code typed in for a file; decryption happens here, and nothing decrypted is sent
+// anywhere (a hosted share is fetched from the node named in the link, with a proof of the PIN if
+// it has one).
 import { fill, h, icon, button, field, clear, downloadBlob, toast, spinner, pickFiles } from './dom.mjs';
 import { openShare, parseShareUrl, needsPin, readShareFile, parseShareCode, pinProof, PinRequired } from '../share/package.mjs';
 import { fetchShare, nodeLabel, NodeError } from '../core/sync.mjs';

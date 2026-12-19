@@ -53,12 +53,12 @@ test('the served app carries an exact copy of NOTICE, which holds the notices fo
   assert.equal(await read('web/NOTICE.txt'), notice);
   assert.match(notice, /Copyright \(c\) Project Nayuki/);
   assert.match(notice, /Permission is hereby granted/);
-  // Every locked crate is named with its version, except the module itself, the x86-only
-  // cpufeatures and libc, and version_check, which runs at build time only.
+  // Every locked crate is named with its version, except the module itself, cpufeatures (x86 only)
+  // and its libc (aarch64 and loongarch64 only), and version_check, which runs at build time only.
   const skip = ['evolve-health-argon2', 'cpufeatures', 'libc', 'version_check'];
   const crates = [...(await read('crates/argon2-wasm/Cargo.lock')).matchAll(/name = "([^"]+)"\nversion = "([^"]+)"/g)]
     .filter(([, name]) => !skip.includes(name)).map(([, name, version]) => `${name} ${version}`);
-  assert.equal(crates.length, 11);
+  assert.equal(crates.length, 11, `Cargo.lock lists ${crates.length} crates to credit (${crates.join(', ')}): update NOTICE, web/NOTICE.txt and this count, and check each licence file`);
   for (const file of ['NOTICE', 'web/NOTICE.txt']) {
     const text = await read(file);
     for (const crate of crates) assert.ok(text.includes(crate), `${file}: ${crate}`);

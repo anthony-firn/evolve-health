@@ -1,8 +1,8 @@
 // A share for a professional is one sealed package: the chosen records (and files), compressed,
 // padded and encrypted with a fresh random key that no node ever sees. It travels in the link's
 // #fragment, which browsers never send to any server (the QR code shows that same link), or in the
-// share code for a file; the profile's share history keeps hosted links and share codes, encrypted
-// like any record. An optional PIN, said out loud at the front desk,
+// share code for a file; the profile's share history keeps hosted links, share codes and PINs,
+// encrypted like any record. An optional PIN, said out loud at the front desk,
 // is stretched with Argon2id and mixed into the key. For hosted links the node also checks a proof of
 // the PIN before it hands out the encrypted package, and deletes the share after a few wrong tries; a
 // self-contained link or file already holds the package, so there the PIN only slows down a guesser.

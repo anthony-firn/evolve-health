@@ -98,8 +98,9 @@ recipient from keeping what you gave them. See [SECURITY.md](SECURITY.md) for th
   profile keys, wrapped to their X25519 key. Nodes enforce roles on requests; clients verify the document
   and check every operation's author against it, including when a viewer's or removed member's write access ended.
 - Files are split into 256 KiB chunks, each encrypted with a per-file key and stored by its hash.
-- Shares are compressed, padded and encrypted with a fresh key that is never sent to a node (it travels in
-  the link's `#fragment`, or in the share code for a file).
+- Shares are compressed, padded and encrypted with a fresh key that no node ever sees (it travels in
+  the link's `#fragment`, or in the share code for a file; the profile's share history keeps hosted
+  links, share codes and PINs, encrypted like any record).
 
 Details: [docs/protocol.md](docs/protocol.md).
 

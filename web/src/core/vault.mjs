@@ -636,7 +636,7 @@ export class Vault {
     });
   }
 
-  /** Remove someone and rotate the profile key, so nothing written afterwards is readable to them. */
+  /** Remove someone and rotate the profile key: what a device writes once it has the new membership is unreadable to them. */
   async removeMember(space, acct) {
     const names = (await openMeta(space.membership, space.rawKeys)).names || {};
     const keys = { ...space.rawKeys };

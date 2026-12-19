@@ -21,7 +21,7 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | Someone who gets a share link | The share, until it expires or is withdrawn | That is what a link is. Add a PIN so the link alone is not enough |
 | Someone who gets a hosted share link but not the PIN | Nothing from a node you trust to enforce the PIN, unless they guess it in 5 tries (1 in 200,000) | A node you trust to enforce it hands out the encrypted share only for a proof of the PIN and deletes it after 5 wrong tries in a row (the app publishes PIN shares only to nodes that say they do); it stores only a hash of the proof and never has the link's secret, so it cannot test PINs itself |
 | Someone who gets a self-contained link or share file but not the PIN | The share, after guessing the PIN offline | The link or file contains the encrypted share. The PIN is stretched with Argon2id (19 MiB, 2 passes) and mixed into the key, which slows guessing, but trying all 1,000,000 PINs takes hours on one computer |
-| A person removed from a profile | What they already had | The profile key is rotated, so new records use a key they never receive, and clients reject records from them dated after their write access ended |
+| A person removed from a profile | What they already had | The profile key is rotated, so records a device adds once it has synced the change use a key they never receive (see Known gaps for a device handed an older membership), and clients reject records from them dated after their write access ended |
 | Someone with a stolen, locked device | Ciphertext, until they guess the passphrase | Argon2id (64 MiB, 3 passes) per guess; the Secret Key is on the device, so the passphrase is the only barrier there |
 | A malicious imported or attached file | Rendered as text | The interface never uses `innerHTML`; Trusted Types and a strict Content Security Policy are enforced, sent as a header by the bundled server and as a meta tag in both pages (the tag cannot set `frame-ancestors`); attachments open in a tab only as PDF, PNG, JPEG, WebP, GIF or plain text, anything else downloads; decompression is capped and nested archives are opened two levels deep; the XML reader ignores DTDs |
 | EvolveTech | Nothing | There is no EvolveTech server with your data; the public site serves static files |
@@ -39,7 +39,9 @@ Please use GitHub's private vulnerability reporting on this repository rather th
   removed from a profile can still fetch its membership document (account ids, roles and public keys, not
   names or records), so their devices can verify the removal.
 - **Recipients.** Anything you share can be kept, copied or printed by the recipient. Self-contained links
-  and files enforce expiry in the viewer only.
+  and files enforce expiry in the viewer only. The profile's share history keeps a hosted link together
+  with its PIN, encrypted like any record, so anyone with access to the profile, viewers included, can
+  open that share until it expires or is withdrawn.
 - **Lost credentials.** No one can reset a passphrase. Losing the passphrase, or losing both the device and
   the Emergency Kit, means losing the records.
 - **Live transcription.** It is used only when the browser reports on-device recognition. Evolve Health
