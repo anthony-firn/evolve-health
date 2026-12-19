@@ -153,6 +153,22 @@ test('a node refuses a signed change it has already seen; reads may repeat', asy
   assert.deepEqual([(await n.handle(read)).status, (await n.handle(read)).status], [200, 200]);
 });
 
+test('nodes advertise the share PIN check, and PIN shares are published only to nodes that do', async () => {
+  const { url } = await node();
+  const info = await (await fetch(`${url}/v1/info`)).json();
+  assert.ok(info.features.includes('share-pin'));
+  const v = await person('Hal');
+  await v.addNode(url);
+  await v.syncAll();
+  const { secret, bytes } = await sealShare({ kind: 'evolve-health-share', records: [] }, { pin: '123456' });
+  const pinHash = await pinProofHash(await pinProof(secret, '123456'));
+  assert.ok(await v.publishShare(url, bytes, Date.now() + 3600000, pinHash));
+  const real = v.client.bind(v);
+  v.client = (u) => ({ request: (m, p, o) => (m === 'GET' && p === '/v1/info' ? Promise.resolve({ ...info, version: '0.1.0', features: undefined }) : real(u).request(m, p, o)) });
+  await assert.rejects(v.publishShare(url, bytes, Date.now() + 3600000, pinHash), /PIN/);
+  assert.ok(await v.publishShare(url, (await sealShare({ kind: 'evolve-health-share', records: [] })).bytes, Date.now() + 3600000), 'shares without a PIN still work');
+});
+
 /** A StorageNode with one registered account, called directly with signed requests. */
 async function direct(config = {}, kv = new MemoryKV()) {
   const n = new StorageNode({ kv, config });

@@ -7,7 +7,7 @@ import { b64url, fromB64url, fromUtf8, randomId } from '../lib/bytes.mjs';
 import { sha256, verify, accountIdFor } from '../lib/crypto.mjs';
 import { checkMembership, ROLES } from './../core/membership.mjs';
 
-export const NODE_VERSION = '0.1.0';
+export const NODE_VERSION = '0.2.0';
 const ID = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url
 const DAY = 86400000;
@@ -119,6 +119,7 @@ export class StorageNode {
     const c = this.config;
     return {
       software: 'evolve-health-node', version: NODE_VERSION, name: c.name, registration: c.registration,
+      features: ['share-pin'], // checks the PIN of hosted shares and deletes them after maxPinTries wrong tries
       limits: { quotaBytes: c.quotaBytes, maxShareBytes: c.maxShareBytes, maxShareDays: c.maxShareDays },
     };
   }

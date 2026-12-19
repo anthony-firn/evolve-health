@@ -690,6 +690,10 @@ export class Vault {
   /** `pinHash`: for shares with a PIN, so the node can check it (see `pinProof` in share/package.mjs). */
   async publishShare(url, bytes, expiresAt, pinHash) {
     const id = randomId(16);
+    if (pinHash && !(await this.client(url).request('GET', '/v1/info'))?.features?.includes('share-pin')) {
+      // An older node would hand the share to anyone with the link, without the PIN or a try limit.
+      throw new Error('This node does not check share PINs (it needs Evolve Health node 0.2.0 or later). Update the node, or send a self-contained link or a file instead.');
+    }
     const headers = { 'eh-expires': String(expiresAt), ...(pinHash && { 'eh-pin-hash': pinHash }) };
     await this.client(url).request('PUT', `/v1/shares/${id}`, { session: this.session, body: bytes, headers });
     return id;

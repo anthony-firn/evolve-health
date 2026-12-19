@@ -112,7 +112,7 @@ that time.
 
 | Method and path | Who | |
 |---|---|---|
-| `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, name, registration, limits }` |
+| `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, name, registration, features, limits }`; `features` lists `share-pin` from 0.2.0, and clients publish a share with a PIN only to nodes that list it |
 | `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, authHash, kdf, header }` (keys and authHash 43 characters, kdf Argon2id parameters); header version must increase |
 | `GET /v1/accounts/:acct/public` | anyone | public keys |
 | `GET /v1/accounts/:acct/header` | `Bearer nodeAuth` or the account | sealed keyring, for signing in on a new device |
