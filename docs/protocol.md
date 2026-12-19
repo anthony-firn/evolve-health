@@ -35,6 +35,7 @@ A profile has a random 128-bit id and one AES key per epoch.
 
 State is, per `rid`, the operation with the greatest `hlc`. Clients check every operation on its own and skip
 any that is malformed (`rid` and `kind` strings, `hlc` in the format above, `data` an object unless `del`).
+Operations dated more than 10 minutes ahead of the reader's clock are held back until the profile is next loaded.
 
 **Files**: per-file random key; chunk *i* of *n* (262,140 bytes before padding) sealed with
 `aad = "EHblob1|i|n"`; stored at SHA-256(ciphertext). The record holds `{ k, h: [hashes], size, type, name }`.

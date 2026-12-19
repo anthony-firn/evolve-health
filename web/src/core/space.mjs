@@ -6,11 +6,16 @@ import { b64url, fromB64url, utf8, fromUtf8, randomId, concat } from '../lib/byt
 import { aesKey, seal, open, sign, verify, pad, unpad, sha256 } from '../lib/crypto.mjs';
 import { ROLES } from './membership.mjs';
 
+/** Operations dated further ahead of this device's clock wait until then (twice the nodes' request skew). */
+export const MAX_AHEAD_MS = 10 * 60 * 1000;
+const COUNTER_MAX = 36 ** 4 - 1; // four base-36 digits
+export const hlcTime = (hlc) => parseInt(hlc.slice(0, 9), 36);
+
 export class Clock {
   constructor(device) { this.device = device; this.last = 0; this.counter = 0; }
   now() {
     const ms = Date.now();
-    if (ms > this.last) { this.last = ms; this.counter = 0; } else this.counter++;
+    if (ms > this.last) { this.last = ms; this.counter = 0; } else if (this.counter < COUNTER_MAX) this.counter++; else { this.last++; this.counter = 0; }
     return `${this.last.toString(36).padStart(9, '0')}.${this.counter.toString(36).padStart(4, '0')}.${this.device}`;
   }
   observe(hlc) {
@@ -91,7 +96,7 @@ export class Space {
       const key = await this.key(env.epoch);
       if (!pub || !key || !await verify(pub, env.sig, opSigned(env))) return null;
       const op = JSON.parse(fromUtf8(unpad(await open(key, fromB64url(env.c), opAad(env)))));
-      return validOp(op) ? op : null;
+      return validOp(op) && hlcTime(op.hlc) <= Date.now() + MAX_AHEAD_MS ? op : null;
     } catch {
       return null;
     }

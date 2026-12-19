@@ -127,6 +127,22 @@ test('malformed operations are skipped one by one, and a vault that already hold
   vault.lock();
 });
 
+test('clock readings far ahead wait until their time, and every record can be overwritten', async () => {
+  const vault = await account('Kit');
+  const space = await vault.createProfile({ kind: 'person', name: 'Kit' });
+  const at = (ms, counter = '0000') => `${ms.toString(36).padStart(9, '0')}.${counter}.zz`;
+  const s = vault.session;
+  const far = await rawOp(s, space, opBytes({ rid: 'a', kind: 'allergy', data: { substance: 'far' }, hlc: at(Date.now() + 86400000) }));
+  const max = await rawOp(s, space, opBytes({ rid: 'b', kind: 'allergy', data: { substance: 'max' }, hlc: at(Date.now() + 60000, 'zzzz') }));
+  await space.ingest([far, max]);
+  assert.equal(space.get('a'), null, 'a day ahead is held back');
+  assert.equal(space.seen.has(far.id), false, 'and read again later');
+  assert.equal(space.get('b').data.substance, 'max');
+  await space.put('allergy', { substance: 'fixed' }, 'b');
+  assert.equal(space.get('b').data.substance, 'fixed', 'a full counter is still overtaken');
+  vault.lock();
+});
+
 test('files are chunked, encrypted and readable again', async () => {
   const vault = await account('Cy');
   const space = await vault.createProfile({ kind: 'person', name: 'Cy' });
