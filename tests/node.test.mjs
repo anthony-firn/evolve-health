@@ -193,12 +193,14 @@ test('operations are charged for everything stored, and only well-formed envelop
     env.sig = b64url(await sign(s.signer, `EHop1|${id}|${env.id}|${env.epoch}|${env.author}|${env.c}`));
     return env;
   };
-  const bad = [await op({ v: 'x'.repeat(100000) }), await op({ epoch: 'x'.repeat(100000) }), await op({ epoch: 0 })];
-  assert.deepEqual((await call('POST', `/v1/spaces/${id}/ops`, { ops: bad })).json, { added: 0, rejected: 3, seq: 0 });
+  const bad = [await op({ v: 'x'.repeat(100000) }), await op({ epoch: 'x'.repeat(100000) }), await op({ epoch: 0 }), await op({ c: '\uffff'.repeat(1000) })];
+  assert.deepEqual((await call('POST', `/v1/spaces/${id}/ops`, { ops: bad })).json, { added: 0, rejected: 4, seq: 0 });
   const usage = async () => (await n.kv.getJSON(`account/${s.acct}`)).usage;
   const before = await usage();
-  assert.equal((await call('POST', `/v1/spaces/${id}/ops`, { ops: [await op()] })).status, 200);
+  const first = await op({ c: 'AbC-_9' });
+  assert.equal((await call('POST', `/v1/spaces/${id}/ops`, { ops: [first] })).status, 200);
   const one = await usage() - before;
+  assert.equal(one, utf8(JSON.stringify(first)).length + 128, 'the bytes stored, plus the index');
   assert.ok(one >= 300, `an empty operation still costs what it stores (${one})`);
   const many = await Promise.all(Array.from({ length: 200 }, () => op()));
   assert.equal((await call('POST', `/v1/spaces/${id}/ops`, { ops: many })).status, 507);

@@ -131,7 +131,7 @@ that time.
 | `GET /v1/shares/:id/log` · `DELETE /v1/shares/:id` | creator | opens, or withdraw |
 
 Storage written to a profile counts against its owner's quota (each operation as stored, plus 128 bytes
-for its index; envelopes must have `v` 1, a positive integer epoch and a text author), including its membership document (at
+for its index, in UTF-8 bytes; envelopes must have `v` 1, a positive integer epoch, a text author and a base64url `c`), including its membership document (at
 least 16 KiB, which leaves room to remove people from a small profile; growth past what was charged is
 refused with 507 when the owner is at quota); shares count against their creator, and the
 account record (sealed keyring) against the account. The bundled server limits each route's body before

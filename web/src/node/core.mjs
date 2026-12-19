@@ -3,13 +3,14 @@
 // A node stores only ciphertext plus the public metadata needed to enforce access: account public
 // keys, profile membership documents and opaque, padded operations and file chunks. It never
 // receives a passphrase, a Secret Key or a profile key. Anyone can run one; people can use several.
-import { b64url, fromB64url, fromUtf8, randomId } from '../lib/bytes.mjs';
+import { b64url, fromB64url, fromUtf8, utf8, randomId } from '../lib/bytes.mjs';
 import { sha256, verify, accountIdFor } from '../lib/crypto.mjs';
 import { checkMembership, ROLES } from './../core/membership.mjs';
 
 export const NODE_VERSION = '0.2.0';
 const ID = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url
+const B64URL = /^[A-Za-z0-9_-]*$/;
 const DAY = 86400000;
 // Every profile is charged at least this much for its membership document, so the document can grow
 // (removing someone rewraps keys for everyone left) without hitting the quota.
@@ -168,7 +169,7 @@ export class StorageNode {
     return this.locked(`account/${acct}`, async () => {
       const current = await this.kv.getJSON(`account/${acct}`);
       const kept = { signPub: pub, boxPub: current?.boxPub ?? req.boxPub, authHash: req.authHash ?? current?.authHash, kdf: req.kdf ?? current?.kdf, header: { version: req.header.version, c: req.header.c } };
-      const bytes = JSON.stringify(kept).length;
+      const bytes = utf8(JSON.stringify(kept)).length;
       if (!current) {
         if (this.config.registration === 'code' && !this.config.registrationCodes.includes(ctx.headers['eh-node-code'])) {
           throw new HttpError(403, 'This node needs a registration code from its operator');
@@ -349,7 +350,7 @@ export class StorageNode {
     for (const env of ops) {
       const shaped = env && env.v === 1 && env.space === space && typeof env.id === 'string' && ID.test(env.id)
         && Number.isSafeInteger(env.epoch) && env.epoch > 0 && typeof env.author === 'string' && env.author.length <= 64
-        && typeof env.c === 'string' && typeof env.sig === 'string' && env.sig.length <= 128 && env.c.length <= this.config.maxOpBytes;
+        && typeof env.c === 'string' && B64URL.test(env.c) && typeof env.sig === 'string' && env.sig.length <= 128 && env.c.length <= this.config.maxOpBytes;
       const pub = shaped && keyOf(env.author);
       if (!pub || !await verify(pub, env.sig, `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}|${env.c}`)) { rejected++; continue; }
       valid.push({ v: 1, space, id: env.id, epoch: env.epoch, author: env.author, c: env.c, sig: env.sig });
@@ -360,7 +361,7 @@ export class StorageNode {
       const fresh = [];
       for (const env of valid) {
         if (await this.kv.has(`opid/${space}/${env.id}`)) continue;
-        fresh.push(env); bytes += JSON.stringify(env).length + OP_OVERHEAD; // everything written for it
+        fresh.push(env); bytes += utf8(JSON.stringify(env)).length + OP_OVERHEAD; // everything written for it
       }
       if (bytes) await this.charge(current.membership.owner, bytes);
       for (const env of fresh) {
