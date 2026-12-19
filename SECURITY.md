@@ -35,7 +35,7 @@ Please use GitHub's private vulnerability reporting on this repository rather th
   node/server.mjs --app web`) or install it from a reviewed checkout. The one compiled file, the Argon2id
   module `web/src/lib/argon2.wasm`, builds reproducibly from `crates/argon2-wasm`: CI rebuilds it with the
   pinned Rust toolchain and fails unless the committed file is byte-identical, and `tools/build_wasm.sh`
-  rebuilds it for your own check.
+  rebuilds it for your own check (CI checks this on Linux x86-64; other hosts have not been tried).
 - **Metadata.** Nodes learn which account owns which profile, who is a member, how many operations and
   chunks exist and when they change, and the network address of whoever connects. Sizes are padded to
   buckets but not hidden. The bundled server does not log requests unless started with `--log`. People

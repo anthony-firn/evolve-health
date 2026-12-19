@@ -13,6 +13,14 @@ case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
 cd "$(dirname "$0")/../crates/argon2-wasm"
 crate="$(pwd -P)"
 
+# Environment settings that would change the module (profile, incremental mode, compiler wrapper or
+# linker) are refused rather than built with. The same settings in a Cargo config file are not detected.
+for name in $(env | sed -n 's/^\([A-Za-z0-9_]*\)=.*/\1/p' | grep -E '^(CARGO_PROFILE_RELEASE_[A-Z0-9_]+|CARGO_INCREMENTAL|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_BUILD_RUSTC(_WRAPPER|_WORKSPACE_WRAPPER)?|CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER)$' || true); do
+  case "$name=${!name:-}" in *=|CARGO_INCREMENTAL=0) continue ;; esac
+  echo "$name is set, which would change the module: unset it to build" >&2
+  exit 1
+done
+
 pinned="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
 for tool in "${RUSTC:-rustc}" cargo; do
   version="$("$tool" --version | cut -d' ' -f2)"
@@ -22,16 +30,19 @@ for tool in "${RUSTC:-rustc}" cargo; do
   fi
 done
 
+root="$(cd ../.. && pwd -P)"
 target_dir="${CARGO_TARGET_DIR:-target}"
 case "$target_dir" in /*) ;; *) target_dir="$crate/$target_dir" ;; esac
+cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+sysroot="$("${RUSTC:-rustc}" --print sysroot)"
 # rustc applies the last matching prefix, so the more specific ones come later.
 flags=(
-  "--remap-path-prefix=$(cd ../.. && pwd -P)=/evolve-health"
+  "--remap-path-prefix=$root=/evolve-health"
   "--remap-path-prefix=$target_dir=/target"
-  "--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-  "--remap-path-prefix=$("${RUSTC:-rustc}" --print sysroot)=/toolchain"
+  "--remap-path-prefix=$cargo_home=/cargo"
+  "--remap-path-prefix=$sysroot=/toolchain"
 )
-# Takes precedence over RUSTFLAGS and any rustflags in Cargo config, so those cannot change the build.
+# Takes precedence over RUSTFLAGS and every rustflags setting in Cargo config.
 CARGO_ENCODED_RUSTFLAGS="$(IFS=$'\x1f'; echo "${flags[*]}")"
 export CARGO_ENCODED_RUSTFLAGS
 
@@ -44,5 +55,14 @@ if LC_ALL=C grep -a -o -E '(/home/|/Users/|/root/|/runner/|[A-Za-z]:\\)[[:print:
   echo "$out still holds a path of the build machine (above)" >&2
   exit 1
 fi
+# Also look for this machine's own directories, wherever they live (/opt, /srv, /Volumes...). A one-level
+# one such as /src is skipped: it also occurs inside the fixed names (/cargo/registry/src/...).
+for dir in "$root" "$target_dir" "$cargo_home" "$sysroot" "${HOME:-}"; do
+  case "$dir" in /*/?*) ;; *) continue ;; esac
+  if LC_ALL=C grep -a -q -F -e "${dir%/}/" "$out"; then
+    echo "$out still holds $dir, a path of the build machine" >&2
+    exit 1
+  fi
+done
 echo "rustc $pinned, $(wc -c < "$out" | tr -d ' ') bytes"
-sha256sum "$out"
+if command -v sha256sum >/dev/null; then sha256sum "$out"; else shasum -a 256 "$out"; fi
