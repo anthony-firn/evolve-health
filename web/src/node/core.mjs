@@ -14,6 +14,8 @@ const DAY = 86400000;
 // Every profile is charged at least this much for its membership document, so the document can grow
 // (removing someone rewraps keys for everyone left) without hitting the quota.
 const MEMBERSHIP_RESERVE = 16 * 1024;
+// Charged per stored operation on top of its envelope: the sequence number and the id index written with it.
+const OP_OVERHEAD = 128;
 
 export const DEFAULT_CONFIG = {
   name: 'Evolve Health node',
@@ -344,11 +346,12 @@ export class StorageNode {
     const valid = [];
     let rejected = 0;
     for (const env of ops) {
-      const shaped = env && env.space === space && typeof env.id === 'string' && ID.test(env.id) && typeof env.c === 'string'
-        && typeof env.sig === 'string' && env.c.length <= this.config.maxOpBytes;
+      const shaped = env && env.v === 1 && env.space === space && typeof env.id === 'string' && ID.test(env.id)
+        && Number.isSafeInteger(env.epoch) && env.epoch > 0 && typeof env.author === 'string' && env.author.length <= 64
+        && typeof env.c === 'string' && typeof env.sig === 'string' && env.sig.length <= 128 && env.c.length <= this.config.maxOpBytes;
       const pub = shaped && keyOf(env.author);
       if (!pub || !await verify(pub, env.sig, `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}|${env.c}`)) { rejected++; continue; }
-      valid.push({ v: env.v, space, id: env.id, epoch: env.epoch, author: env.author, c: env.c, sig: env.sig });
+      valid.push({ v: 1, space, id: env.id, epoch: env.epoch, author: env.author, c: env.c, sig: env.sig });
     }
     return this.locked(`space/${space}`, async () => {
       const current = await this.kv.getJSON(`space/${space}`);
@@ -356,7 +359,7 @@ export class StorageNode {
       const fresh = [];
       for (const env of valid) {
         if (await this.kv.has(`opid/${space}/${env.id}`)) continue;
-        fresh.push(env); bytes += env.c.length;
+        fresh.push(env); bytes += JSON.stringify(env).length + OP_OVERHEAD; // everything written for it
       }
       if (bytes) await this.charge(current.membership.owner, bytes);
       for (const env of fresh) {

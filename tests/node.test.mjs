@@ -152,6 +152,41 @@ test('a node refuses a signed change it has already seen; reads may repeat', asy
   assert.deepEqual([(await n.handle(read)).status, (await n.handle(read)).status], [200, 200]);
 });
 
+/** A StorageNode with one registered account, called directly with signed requests. */
+async function direct(config = {}, kv = new MemoryKV()) {
+  const n = new StorageNode({ kv, config });
+  const { session: s, record } = await createAccount({ passphrase: 'p', kdf: FAST });
+  const request = async (method, path, body, headers = {}) => {
+    const bytes = body === undefined ? new Uint8Array() : body instanceof Uint8Array ? body : utf8(JSON.stringify(body));
+    const t = Date.now();
+    const sig = b64url(await sign(s.signer, await signedString(method, path, t, bytes)));
+    return { method, path, headers: { authorization: `EH1 acct=${s.acct},t=${t},sig=${sig}`, ...headers }, body: bytes };
+  };
+  const call = async (...args) => n.handle(await request(...args));
+  assert.equal((await call('PUT', `/v1/accounts/${s.acct}`, { signPub: s.signPub, boxPub: s.boxPub, authHash: 'A'.repeat(43), kdf: record.kdf, header: record.header })).status, 201);
+  return { n, s, call, request };
+}
+
+test('operations are charged for everything stored, and only well-formed envelopes are stored', async () => {
+  const { n, s, call } = await direct({ quotaBytes: 64 * 1024 });
+  const id = randomId(16);
+  assert.equal((await call('PUT', `/v1/spaces/${id}`, await newMembership(s, id, 'person', []))).status, 201);
+  const op = async (fields = {}) => {
+    const env = { v: 1, space: id, id: randomId(16), epoch: 1, author: s.acct, c: '', ...fields };
+    env.sig = b64url(await sign(s.signer, `EHop1|${id}|${env.id}|${env.epoch}|${env.author}|${env.c}`));
+    return env;
+  };
+  const bad = [await op({ v: 'x'.repeat(100000) }), await op({ epoch: 'x'.repeat(100000) }), await op({ epoch: 0 })];
+  assert.deepEqual((await call('POST', `/v1/spaces/${id}/ops`, { ops: bad })).json, { added: 0, rejected: 3, seq: 0 });
+  const usage = async () => (await n.kv.getJSON(`account/${s.acct}`)).usage;
+  const before = await usage();
+  assert.equal((await call('POST', `/v1/spaces/${id}/ops`, { ops: [await op()] })).status, 200);
+  const one = await usage() - before;
+  assert.ok(one >= 300, `an empty operation still costs what it stores (${one})`);
+  const many = await Promise.all(Array.from({ length: 200 }, () => op()));
+  assert.equal((await call('POST', `/v1/spaces/${id}/ops`, { ops: many })).status, 507);
+});
+
 /** Send the headers of a request with a body that never arrives; resolves with the status, or 'waiting'. */
 function partialRequest(url, method, path, headers) {
   return new Promise((resolve, reject) => {

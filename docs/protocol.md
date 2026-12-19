@@ -126,7 +126,8 @@ does not name the node, so another node holding the same account would accept it
 | `GET /v1/shares/:id` | anyone with the link (and `EH-Share-Pin` for a PIN) | raw bytes; records the time (only) of each open |
 | `GET /v1/shares/:id/log` · `DELETE /v1/shares/:id` | creator | opens, or withdraw |
 
-Storage written to a profile counts against its owner's quota, including its membership document (at
+Storage written to a profile counts against its owner's quota (each operation as stored, plus 128 bytes
+for its index; envelopes must have `v` 1, a positive integer epoch and a text author), including its membership document (at
 least 16 KiB, so removing someone never runs into the quota); shares count against their creator, and the
 account record (sealed keyring) against the account. The bundled server limits each route's body before
 reading it (shares: the share limit; operations: 16 MiB; membership: 4 MiB; keyring: 3 MiB; file chunks:
