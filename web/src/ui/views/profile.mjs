@@ -1,5 +1,5 @@
 // A profile: overview with the emergency card, the timeline, lists by kind and record details.
-import { h, icon, button, toast, confirmDialog, downloadBlob } from '../dom.mjs';
+import { h, icon, button, toast, confirmDialog, downloadBlob, inlineType } from '../dom.mjs';
 import { go } from '../main.mjs';
 import {
   KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, fmtDate, fmtSize, recordTitle, recordSub, recordDate,
@@ -248,13 +248,14 @@ async function recordDetail(appState, space, rid) {
 async function filePanel(appState, space, ref) {
   const out = h('section.panel.file-panel', h('h2', icon('file'), ' ', ref.name || 'File'), h('p.muted', `${ref.type || 'File'} · ${fmtSize(ref.size)}`));
   const preview = h('div.preview');
-  const load = async () => new Blob([await appState.vault.readFile(space, ref)], { type: ref.type });
+  const type = inlineType(ref.type); // null for HTML, SVG and anything else that could run script here
+  const load = async () => new Blob([await appState.vault.readFile(space, ref)], { type: type || 'application/octet-stream' });
   out.append(preview, h('div.row',
-    button('Open', async () => {
+    type ? button('Open', async () => {
       try { const url = URL.createObjectURL(await load()); window.open(url, '_blank', 'noopener'); setTimeout(() => URL.revokeObjectURL(url), 120000); } catch (err) { toast(err.message, 'error'); }
-    }, { iconName: 'eye' }),
+    }, { iconName: 'eye' }) : null,
     button('Download', async () => { try { downloadBlob(await load(), ref.name || 'file'); } catch (err) { toast(err.message, 'error'); } }, { iconName: 'download' })));
-  if ((ref.type || '').startsWith('image/') && ref.size < 15 * 1024 * 1024) {
+  if (type?.startsWith('image/') && ref.size < 15 * 1024 * 1024) {
     load().then((blob) => { const url = URL.createObjectURL(blob); preview.append(h('img', { src: url, alt: ref.name || 'Attached image' })); }).catch(() => preview.append(h('p.muted', 'Preview unavailable until the file syncs.')));
   }
   return out;

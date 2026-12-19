@@ -1,0 +1,23 @@
+// Browser-side safety rules that can be checked without a browser.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { inlineType } from '../web/src/ui/dom.mjs';
+import { APP_CSP } from '../node/server.mjs';
+
+test('attachments open in a tab only as types that cannot run script', () => {
+  for (const t of ['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'text/plain', 'TEXT/PLAIN; charset=utf-8']) assert.ok(inlineType(t), t);
+  for (const t of ['text/html', 'image/svg+xml', 'application/xhtml+xml', 'text/xml', 'application/xml', 'text/javascript', 'application/octet-stream', 'image/png, text/html', '', undefined]) {
+    assert.equal(inlineType(t), null, String(t));
+  }
+});
+
+test('both pages carry the server policy as a meta tag, ahead of any script or stylesheet', async () => {
+  const expected = APP_CSP.split('; ').filter((d) => !d.startsWith('frame-ancestors')).join('; '); // header-only directive
+  for (const page of ['web/index.html', 'web/share/index.html']) {
+    const html = await readFile(new URL(`../${page}`, import.meta.url), 'utf8');
+    const meta = /<meta http-equiv="Content-Security-Policy" content="([^"]+)">/.exec(html);
+    assert.equal(meta?.[1], expected, page);
+    assert.ok(html.indexOf(meta[0]) < html.search(/<(script|link)\b/), page);
+  }
+});

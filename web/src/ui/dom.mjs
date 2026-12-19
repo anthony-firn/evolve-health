@@ -135,6 +135,14 @@ export function confirmDialog(title, body, { ok = 'Continue', danger = false } =
     h('div.actions', button('Cancel', () => close(false)), button(ok, () => close(true), { kind: danger ? 'danger' : 'primary' }))));
 }
 
+// A tab opened on a blob: URL runs on this app's origin, so attachments (which other members or imports
+// choose the type of) open in a tab only as types that cannot run script. Everything else downloads.
+const INLINE = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'text/plain']);
+export function inlineType(type) {
+  const base = String(type || '').split(';')[0].trim().toLowerCase();
+  return INLINE.has(base) ? base : null;
+}
+
 export function downloadBlob(blob, name) {
   const url = URL.createObjectURL(blob);
   const a = h('a', { href: url, download: name });
