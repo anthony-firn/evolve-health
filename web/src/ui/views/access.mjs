@@ -58,7 +58,7 @@ export async function view(app, space) {
         h('li', h('strong', 'Helper'), ': can also add records and record appointments, for example a home health aide or a sibling taking Mom to the doctor.'),
         h('li', h('strong', 'Manager'), ': can also share with professionals and invite helpers. Good for a spouse, adult child or someone with power of attorney.'),
         h('li', 'Everyone signs what they add, so you can always see who changed a record.'),
-        h('li', 'Access travels through your sync node, which only ever holds encrypted data.'))));
+        h('li', 'Access travels through your sync node. It cannot read your records, but it does see which accounts have access and their roles.'))));
 }
 
 function inviteForm(app, space, nodes) {

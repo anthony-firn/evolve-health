@@ -1,5 +1,7 @@
-// Local storage. Only ciphertext and public metadata are written: account headers are sealed with
-// the passphrase-derived key, operations and file chunks with per-profile keys.
+// Local storage. Records are written only as ciphertext: account headers are sealed with the
+// passphrase-derived key, operations and file chunks with per-profile keys. Not encrypted: each
+// account's public keys, Secret Key and label, membership documents and sync progress (on the
+// device the passphrase is the only barrier; see SECURITY.md).
 //
 // Two implementations share one interface: IndexedDB for real use and memory for the sample vault
 // and tests.

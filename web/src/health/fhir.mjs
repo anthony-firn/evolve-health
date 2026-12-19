@@ -1,6 +1,7 @@
-// FHIR R4 in and out. Exports are `collection` Bundles a clinic system can import; every resource
-// is tagged as patient-provided (or imported, with its source) and the Bundle carries the purpose
-// of use (treatment) and a no-redisclosure refrain, plus the id of the share it belongs to.
+// FHIR R4 in and out. Exports are `collection` Bundles meant for import into other systems (not
+// yet run through the HL7 FHIR validator); every resource is tagged as patient-provided (or
+// imported, with its source) and the Bundle carries the purpose of use (treatment) and a
+// no-redisclosure refrain, plus the id of the share it belongs to.
 import { VITAL_TYPES } from './model.mjs';
 
 const TAG = 'https://evolvetech.dev/fhir/evolve-health';

@@ -37,13 +37,13 @@ function welcome(accounts) {
     accounts.length ? h('section.accounts', h('h2', 'On this device'),
       h('div.cards', accounts.map((a) => h('a.card.account', { href: `#/unlock/${a.acct}` }, icon('lock'), h('div', h('strong', a.label || 'Unnamed vault'), h('span.muted', `Created ${new Date(a.createdAt).toLocaleDateString()}`)))))) : null,
     h('section.features',
-      feature('lock', 'Encrypted before it is stored', 'Records are encrypted in your browser with keys made from your passphrase and a Secret Key only you have. Any server that syncs them sees only scrambled data.'),
+      feature('lock', 'Encrypted before it is stored', 'Records are encrypted in your browser, and their keys are locked with your passphrase and a Secret Key only you have. A server that syncs them cannot read them, though it can see metadata such as which accounts share a profile and when it changes.'),
       feature('share', 'The right records for each visit', 'Choose “Dentist”, “Eye doctor”, “Pharmacy” or “Groomer” and Evolve Health suggests what they need. You review every item, set an expiry and can withdraw a link.'),
       feature('people', 'Caregivers and family', 'Give a parent’s caregiver, your children or a partner their own access: view only, add notes, or help manage. Remove it at any time.'),
       feature('paw', 'Pets too', 'Vaccines, preventatives, weights and vet visits for every pet, with proof of vaccines ready for boarding and groomers.'),
       feature('mic', 'Record the appointment', 'With everyone’s permission, record a visit, mark key moments and keep the transcript, so you don’t have to remember everything that was said.'),
       feature('shield', 'No ads or analytics', 'No ads, analytics or data sales, and no account tied to your name. Records are encrypted locally. Optional nodes hold encrypted copies; device, key or recipient compromise can still expose information.')),
-    h('section.open-source', h('p', 'Evolve Health is free and open source (Apache 2.0). Use it here, or run your own copy and your own sync node with one command. ',
+    h('section.open-source', h('p', 'Evolve Health is free and open source (Apache 2.0). Keep real records in a copy served from an origin no other app uses. You can run your own copy and sync node with one command. ',
       h('a', { href: 'https://github.com/anthony-firn/evolve-health', rel: 'noopener' }, 'Source code and self-hosting guide'), '.')));
 }
 

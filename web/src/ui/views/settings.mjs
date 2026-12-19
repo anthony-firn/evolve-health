@@ -77,7 +77,7 @@ function syncSection(vault) {
   };
   return h('div.stack',
     h('section.panel', h('h2', 'Sync nodes'),
-      h('p', 'A node stores encrypted copies of your profiles so your phone, computer and caregivers stay in sync, and so a lost device doesn’t lose your records. It never sees anything readable. Use one you run or trust; add more than one for extra safety.'),
+      h('p', 'A node stores encrypted copies of your profiles so your phone, computer and caregivers stay in sync, and so a lost device doesn’t lose your records. It cannot read them, though it can see metadata such as which accounts share a profile and when it changes. Use one you run or trust; add more than one for extra safety.'),
       nodes.length ? h('ul.list', nodes.map((n) => row(n, true))) : h('p.muted', 'None. Your records are only in this browser.'),
       shared.length ? [h('h3', 'Used by profiles shared with you'), h('ul.list', shared.map((n) => row(n, false)))] : null,
       h('div.row', field({ label: 'Add a node' }, url), button('Add', async (e) => {
@@ -99,7 +99,7 @@ function dataSection(vault) {
   const files = h('input', { type: 'checkbox' });
   return h('div.stack',
     h('section.panel', h('h2', 'Download as FHIR'),
-      h('p', 'FHIR R4 is the standard health systems use. A FHIR file can be imported into many clinic systems and other personal health apps, so you are never locked in.'),
+      h('p', 'FHIR R4 is a standard format many health systems and apps use. The export has passed Evolve Health tests, not yet the official HL7 validator, so check that the system you give it to can import it.'),
       h('p.callout.warn', icon('alert'), ' The downloaded file is not encrypted. Keep it somewhere private.'),
       h('label.check', files, ' Include attached files and recordings (larger)'),
       h('ul.list', profiles.map((p) => h('li', h('span.row-main', h('strong', p.name)), button('Download FHIR', async () => {
@@ -134,7 +134,7 @@ function dataSection(vault) {
 function aboutSection() {
   return h('div.stack',
     h('section.panel', h('h2', 'Evolve Health'),
-      h('p', 'Free, open-source personal health records for people and pets. Everything is encrypted on your device; sync nodes, if you use them, hold only ciphertext.'),
+      h('p', 'Free, open-source personal health records for people and pets. Records are encrypted on your device; sync nodes, if you use them, hold encrypted copies and some metadata (see the security model below).'),
       h('ul',
         h('li', h('a', { href: 'https://github.com/anthony-firn/evolve-health', rel: 'noopener' }, 'Source code (Apache 2.0)')),
         h('li', h('a', { href: 'https://github.com/anthony-firn/evolve-health/blob/main/SECURITY.md', rel: 'noopener' }, 'Security model and its limits')),

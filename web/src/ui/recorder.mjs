@@ -1,9 +1,10 @@
 // Recording an appointment in the browser. Audio never leaves the device unencrypted: it is
 // recorded with MediaRecorder, then encrypted into the profile like any other file.
 //
-// Live transcription is used ONLY when the browser can guarantee it runs on the device
-// (the Web Speech API's on-device mode). Ordinary Web Speech recognition sends audio to the
-// browser maker's servers, so Evolve Health never falls back to it.
+// Live transcription is used ONLY when the browser reports that it runs on the device
+// (the Web Speech API's on-device mode); Evolve Health cannot verify what the browser does
+// internally. Ordinary Web Speech recognition sends audio to the browser maker's servers, so
+// Evolve Health never falls back to it.
 
 const TYPES = ['audio/webm;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
 

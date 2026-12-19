@@ -83,11 +83,11 @@ export async function view(app, space) {
             status.textContent = 'Checking…';
             try {
               const ok = await verifyCard(card);
-              status.textContent = ok ? 'Signature valid: this card was issued by that organization and has not been changed.' : 'Could not verify the signature. The data may still be correct, but treat it as unverified.';
+              status.textContent = ok ? 'Signature valid: the card was signed with the key published at that address and has not been changed. The address is not checked against a list of known issuers.' : 'Could not verify the signature. The data may still be correct, but treat it as unverified.';
               if (ok) for (const r of result.records) if (r.data.source?.issuer === card.issuer) r.data.source.verified = true;
             } catch { status.textContent = 'Could not reach the issuer to check.'; }
           }, { small: true }),
-          h('p.hint', 'Checking downloads the issuer’s public key, which tells the issuer someone checked a card. Nothing about you is sent.')));
+          h('p.hint', 'Checking downloads the issuer’s public key, which tells the issuer that someone checked a card, and from what network address. The card itself is not sent.')));
       }),
       missing.length && !otherPerson ? h('section.panel', h('label.check', fillBox, ` Fill in missing ${pk === 'pet' ? 'pet' : 'profile'} details: `, missing.map(([k, v]) => `${PROFILE_FIELDS[pk].find((f) => f.k === k).label}: ${v}`).join(', '))) : null,
       [...groups.entries()].map(([kind, list]) => h('section.panel', h('h2', `${pluralFor(kind, pk)} (${list.length})`),
