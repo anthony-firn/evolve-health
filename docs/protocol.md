@@ -106,9 +106,11 @@ their PIN can be guessed offline (1,000,000 Argon2id runs).
 Authenticated requests send
 `Authorization: EH1 acct=<acct>,t=<ms>,sig=<Ed25519("EH1\nMETHOD\npath?query\nt\nbase64url(SHA-256(body)))>`;
 the node accepts timestamps within 5 minutes, signatures only in canonical base64url, and a signature on
-anything but a GET only once. The node remembers used signatures in memory only, so a restart forgets
-them. The string does not name the node, so another node holding the same account would accept it within
-that time.
+anything but a GET only once. Signatures are deterministic, so a client must not sign two identical
+requests (same method, path, query and body) with the same `t`: give the later one a later `t`, as the
+reference client does by adding a millisecond, never more than about a second ahead of its clock. The
+node remembers used signatures in memory only, so a restart forgets them. The string does not name the
+node, so another node holding the same account would accept it within that time.
 
 | Method and path | Who | |
 |---|---|---|
