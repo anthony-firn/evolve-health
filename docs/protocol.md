@@ -115,7 +115,7 @@ the node accepts timestamps within 5 minutes.
 | `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
 | `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership |
-| `GET /v1/spaces/:space` | members | membership and sequence number |
+| `GET /v1/spaces/:space` | members and former members | membership and sequence number (former members, so their devices can verify a removal) |
 | `DELETE /v1/spaces/:space` | owner | erase the profile from the node |
 | `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership; failures are skipped and counted (`{ added, rejected, seq }`) |
 | `GET /v1/spaces/:space/ops?after=n` | members | `{ ops, next, more }` in node order |

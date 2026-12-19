@@ -11,6 +11,7 @@ import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount
 import { newMembership, signMembership, newEpochKey } from '../web/src/core/membership.mjs';
 import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
+import { NodeError } from '../web/src/core/sync.mjs';
 import { createServer } from '../node/server.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
@@ -343,6 +344,40 @@ test('caregiver access: invite, approve, contribute, remove with key rotation', 
   await sync(jordan);
   assert.equal(jordan.profiles().find((p) => p.id === profile.id), undefined);
   rosa.lock(); jordan.lock();
+});
+
+/** Owner `name` with a synced profile, and a second account that joined it as a helper. */
+async function sharedProfile(name, helperName) {
+  const owner = await account(name);
+  await owner.addNode(url);
+  const profile = await owner.createProfile({ kind: 'person', name });
+  await profile.put('allergy', { substance: 'Sulfa' });
+  await sync(owner);
+  const { code } = await owner.createInvite(profile, { role: 'contributor', label: helperName });
+  const helper = await account(helperName);
+  await helper.acceptInvite(code);
+  await sync(owner);
+  await owner.approveRequest(owner.requests()[0].id);
+  await sync(owner); await sync(helper); await sync(helper);
+  assert.ok(helper.space(profile.id), `${helperName} joined`);
+  return { owner, profile, helper };
+}
+
+test('a node answering 403 does not delete a shared profile; a signed removal does', async () => {
+  const { owner, profile, helper } = await sharedProfile('Uma', 'Vic');
+  const real = helper.client.bind(helper);
+  helper.client = (u) => ({ request: (m, p, o) => (m === 'GET' && p === `/v1/spaces/${profile.id}` ? Promise.reject(new NodeError(403, 'Not a member with that access')) : real(u).request(m, p, o)) });
+  await helper.syncAll();
+  assert.equal(helper.nodeStatus.get(url).ok, false, 'shown as a sync problem');
+  assert.equal(helper.space(profile.id)?.list('allergy')[0].data.substance, 'Sulfa', 'the profile stays');
+  assert.ok(!helper.keyring.spaces[profile.id].removed);
+  helper.client = real;
+  await owner.removeMember(profile, helper.session.acct);
+  await sync(owner);
+  await sync(helper);
+  assert.equal(helper.space(profile.id), null, 'the removal, signed by the owner, is verified and applied');
+  assert.ok(helper.keyring.spaces[profile.id].removed);
+  owner.lock(); helper.lock();
 });
 
 test('a node rejects writes from people who are not members and forged membership', async () => {

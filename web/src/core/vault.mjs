@@ -369,11 +369,11 @@ export class Vault {
     try {
       remote = (await node.request('GET', `/v1/spaces/${id}`, { session: this.session })).membership;
     } catch (err) {
+      // A refusal from a node is not proof of removal (it may be lying or out of date): it is reported as
+      // a sync problem. Access ends only with a newer signed membership document that leaves this account out.
       if (err instanceof NodeError && err.status === 404 && space.canManage()) {
         await node.request('PUT', `/v1/spaces/${id}`, { session: this.session, body: space.membership });
         remote = space.membership;
-      } else if (err instanceof NodeError && err.status === 403 && space.membership.owner !== this.session.acct) {
-        return this.lostAccess(space);
       } else throw err;
     }
     if (remote.version > space.membership.version) {

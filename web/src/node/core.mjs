@@ -297,7 +297,13 @@ export class StorageNode {
   }
 
   async getSpace(ctx, space) {
-    const { rec } = await this.member(ctx, space, 'viewer');
+    const auth = await this.authenticate(ctx);
+    const rec = await this.kv.getJSON(`space/${space}`);
+    if (!rec) throw new HttpError(404, 'Unknown profile');
+    // Former members get the membership document, never the records, so their devices can verify the
+    // owner's signed removal instead of taking a node's word for it.
+    const listed = (list) => (list || []).some((m) => m.acct === auth.acct);
+    if (!listed(rec.membership.members) && !listed(rec.membership.former)) throw new HttpError(403, 'Not a member with that access');
     return json(200, { membership: rec.membership, seq: rec.seq });
   }
 
