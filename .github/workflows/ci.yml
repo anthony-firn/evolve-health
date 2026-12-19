@@ -41,30 +41,42 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the Rust toolchain pinned in rust-toolchain.toml
-        id: rust
         working-directory: crates/argon2-wasm
         run: |
           rustup toolchain install
-          echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          rustc --version
+      # No cache: every run builds from scratch, so a restored target directory never stands in for a rebuild.
+      - name: Rust tests (RFC 9106 vector), then build the module with tools/build_wasm.sh
+        id: build
+        run: tools/build_wasm.sh "$RUNNER_TEMP/argon2.wasm"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            crates/argon2-wasm/target
-          key: cargo-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('crates/argon2-wasm/Cargo.lock') }}
-      - name: Rust tests (RFC 9106 vector)
-        working-directory: crates/argon2-wasm
-        run: cargo test --release --locked
-      - name: Build the WebAssembly module
-        working-directory: crates/argon2-wasm
-        run: cargo build --release --locked --target wasm32-unknown-unknown
+          name: argon2-wasm
+          path: ${{ runner.temp }}/argon2.wasm
+          if-no-files-found: error
+          retention-days: 14
+      - name: The committed web/src/lib/argon2.wasm is byte-identical to this build
+        run: |
+          sha256sum web/src/lib/argon2.wasm "$RUNNER_TEMP/argon2.wasm"
+          if ! cmp -s web/src/lib/argon2.wasm "$RUNNER_TEMP/argon2.wasm"; then
+            echo "::error file=web/src/lib/argon2.wasm::The committed module is not this build. Rebuild it with tools/build_wasm.sh, or check and commit this run's argon2-wasm artifact."
+            exit 1
+          fi
+      - name: A build from another directory and cargo home is byte-identical too
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          mkdir "$RUNNER_TEMP/elsewhere"
+          git archive HEAD | tar -x -C "$RUNNER_TEMP/elsewhere"
+          CARGO_HOME="$RUNNER_TEMP/cargo-elsewhere" "$RUNNER_TEMP/elsewhere/tools/build_wasm.sh" "$RUNNER_TEMP/argon2-elsewhere.wasm"
+          cmp "$RUNNER_TEMP/argon2.wasm" "$RUNNER_TEMP/argon2-elsewhere.wasm"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           node-version: 22
-      - name: Run the crypto tests against the fresh build instead of the committed one
+      - name: Run the crypto tests against this build
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
-          cp crates/argon2-wasm/target/wasm32-unknown-unknown/release/evolve_health_argon2.wasm web/src/lib/argon2.wasm
+          cp "$RUNNER_TEMP/argon2.wasm" web/src/lib/argon2.wasm
           node --test tests/core.test.mjs tests/crypto.test.mjs tests/health.test.mjs
 
   docker:

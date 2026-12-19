@@ -132,8 +132,13 @@ No build step: `web/` is served as is. Node.js 22+ for tests.
 npm install            # dev dependency only: the qrcode package, used as a test oracle
 npm test               # unit and integration tests (Node)
 python3 tests/browser_test.py --shots /tmp/shots   # end-to-end in Chrome (Playwright)
-tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-unknown)
+tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (needs rustup; uses the Rust pinned in crates/argon2-wasm)
 ```
+
+`web/src/lib/argon2.wasm` is the only compiled file, and its build is reproducible: the script accepts only the
+pinned toolchain, enforces `Cargo.lock`, runs no optimizer afterwards and rewrites the build machine's paths
+to fixed names. To check the committed module, run it; `git status` should show no change (CI checks this
+on Linux x86-64; other hosts have not been tried).
 
 | Path | |
 |---|---|
@@ -168,6 +173,9 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
   and counted, and an export-import round trip.
 - `tests/qr.test.mjs`: the QR encoder matches the `qrcode` package module for module.
 - `tests/browser_test.py`: the whole flow in Chrome against a node, including recording with a fake microphone.
+- CI (Linux x86-64) builds `web/src/lib/argon2.wasm` twice with `tools/build_wasm.sh`, from different
+  directories and cargo homes, and fails if either build differs from the committed file by a byte or holds a
+  path of the build machine; the Argon2id tests then run against that build.
 
 During development the importers were also run against the official SMART Health Cards spec examples
 (signatures verified with the spec issuer's keys) and HL7's C-CDA example documents. The HL7 FHIR

@@ -32,7 +32,10 @@ Please use GitHub's private vulnerability reporting on this repository rather th
   device can read what you can read. Evolve Health locks after inactivity (10 minutes by default).
 - **The code you run.** Like every web app, the code comes from the site that serves it. If that site were
   compromised it could serve code that leaks keys. To remove that trust, run your own copy (`node
-  node/server.mjs --app web`) or install it from a reviewed checkout.
+  node/server.mjs --app web`) or install it from a reviewed checkout. The one compiled file, the Argon2id
+  module `web/src/lib/argon2.wasm`, builds reproducibly from `crates/argon2-wasm`: CI rebuilds it with the
+  pinned Rust toolchain and fails unless the committed file is byte-identical, and `tools/build_wasm.sh`
+  rebuilds it for your own check.
 - **Metadata.** Nodes learn which account owns which profile, who is a member, how many operations and
   chunks exist and when they change, and the network address of whoever connects. Sizes are padded to
   buckets but not hidden. The bundled server does not log requests unless started with `--log`. People
