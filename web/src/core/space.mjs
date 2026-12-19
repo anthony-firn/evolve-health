@@ -124,7 +124,12 @@ export class Space {
       if (!isObject(env) || env.space !== this.id || this.seen.has(env.id)) continue;
       const op = await this.read(env);
       if (!op) { this.rejected++; continue; }
-      if (op.unread) { this.rejected++; if (!(this.unread.get(op.rid) >= op.hlc)) this.unread.set(op.rid, op.hlc); continue; }
+      if (op.unread) {
+        this.rejected++;
+        if (!(this.unread.get(op.rid) >= op.hlc)) this.unread.set(op.rid, op.hlc);
+        this.clock.observe(op.hlc); // so a change saved over it here is stamped after it (read() bounds how far ahead)
+        continue;
+      }
       this.seen.add(env.id);
       this.clock.observe(op.hlc);
       const current = this.records.get(op.rid);

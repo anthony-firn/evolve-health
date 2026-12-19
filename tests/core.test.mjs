@@ -241,6 +241,20 @@ test('records an earlier version wrote open after an update: imports, pastes, tr
   vault.lock();
 });
 
+test('saving over a change this version cannot read wins, even when that change is stamped ahead of this device', async () => {
+  const vault = await account('Lou');
+  const space = await vault.createProfile({ kind: 'person', name: 'Lou' });
+  await space.put('medication', { name: 'Apixaban', dose: '5 mg', status: 'active' }, 'apx');
+  // Written by a later version on a device whose clock runs 5 minutes fast, with a field this version cannot read.
+  const ahead = `${(Date.now() + 5 * 60000).toString(36).padStart(9, '0')}.0000.fast`;
+  await space.ingest([await rawOp(vault.session, space, opBytes({ rid: 'apx', kind: 'medication', data: { name: 'Apixaban', dose: '2.5 mg', status: 'stopped', tags: ['later'] }, hlc: ahead }))]);
+  assert.equal(space.hasUnread('apx'), true);
+  await space.put('medication', { ...space.get('apx').data, frequency: 'daily' }, 'apx'); // "Save anyway"
+  assert.ok(space.get('apx').hlc > ahead, 'stamped after the change it replaces, so every version, earlier ones too, shows this one');
+  assert.deepEqual([space.hasUnread('apx'), space.unreadCount(), space.get('apx').data.frequency], [false, 0, 'daily']);
+  vault.lock();
+});
+
 test('records as this app writes them pass the field check: forms, imports, recordings, transcripts, shares', async () => {
   const vault = await account('Joy');
   const space = await vault.createProfile({ kind: 'person', name: 'Joy', sex: 'intersex', bloodType: 'A Rh(D) positive' });
