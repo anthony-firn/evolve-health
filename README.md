@@ -32,7 +32,8 @@ not a medical device and gives no medical advice.
 - **Share with a professional.** Pick *Dentist*, *Eye doctor*, *Pharmacy*, *Urgent care*, *Vet*,
   *Boarding*, *Groomer* and others; Evolve Health preselects what they usually need and you review every
   item. Send a revocable hosted link with an open count, a self-contained link, an encrypted file with a
-  share code, or a printout. An optional 6-digit PIN means a forwarded link alone is not enough. The
+  share code, or a printout. An optional 6-digit PIN: a hosted link is deleted after 5 wrong tries; a
+  self-contained link or file only slows guessing, so send its PIN another way and keep it short-lived. The
   recipient needs no account and can download the records as a FHIR R4 bundle for their own system.
 - **Caregivers and family.** Invite someone with their own vault as a *Viewer*, *Helper* (can add records
   and record visits) or *Manager* (can also share and invite helpers). Both sides compare a 12-digit safety
@@ -140,12 +141,15 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
 
 - `tests/core.test.mjs`: Argon2id against the RFC 9106 vector; unlock, tampering, padding, files; two
   devices converging through a real node; Emergency Kit sign-in; caregiver invite, approve, contribute,
-  role change, removal with key rotation; forged membership rejected; hosted shares.
+  role change, removal with key rotation; forged membership rejected; malformed or out-of-window operations
+  skipped; membership pinned against rollback; hosted shares; a node's 403 alone never removes a profile.
 - `tests/crypto.test.mjs`: AES-256-GCM, X25519 key wrapping and Ed25519 reject a wrong key, a wrong context
   or any changed byte; padding buckets; the account key needs both the passphrase and the Secret Key.
-- `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS.
+- `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS,
+  hosted share PIN tries, body limits before reading, rate limits behind a trusted proxy.
+- `tests/web.test.mjs`: which attachment types open in a tab, the CSP meta tag, the service worker's caches.
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
-  (negation, narrative references, no DTD expansion), ZIP, share packages and PINs, transcripts, and no
+  (negation, narrative references, no DTD expansion), ZIP and decompression limits, share packages and PINs, transcripts, and no
   share preset preselecting a record marked private.
 - `tests/fhir.test.mjs`: R4 required elements, references, time zones and an export-import round trip.
 - `tests/qr.test.mjs`: the QR encoder matches the `qrcode` package module for module.

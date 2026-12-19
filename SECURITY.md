@@ -13,14 +13,17 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | Who | What they get | Why |
 |---|---|---|
 | A storage-node operator, or anyone who copies a node's disk | Account public keys, sealed keyrings, profile ids, membership (public keys and roles), padded ciphertext, share sizes and open times | Content is AES-256-GCM encrypted on the device; keyrings need the passphrase **and** the 128-bit Secret Key, which the node never receives |
-| A node trying to read or join a profile | Nothing | Membership documents are signed by the owner or an owner-certified manager; clients verify signatures and pin the inviter's keys from the invite link |
-| A node altering or replaying data | Rejected | Every operation is signed (Ed25519) and authenticated (GCM with the profile, operation id, epoch and author as associated data) |
+| A node trying to read or join a profile | Nothing | Membership documents are signed by the owner or an owner-certified manager; clients verify signatures, pin the inviter's keys from the invite link, and pin each profile's owner and newest membership version and epoch in the sealed keyring, so a node cannot swap the owner or roll membership back (see Known gaps for older keyrings) |
+| A node altering or replaying data | Altered or forged operations are rejected; replays are ignored | Every operation is signed (Ed25519) and authenticated (GCM with the profile, operation id, epoch and author as associated data). A node can still withhold operations, and see Known gaps for what a node can do together with a viewer or removed member |
+| A helper with bad intent, or a buggy device | What helpers can do: add and change records | Clients check every operation on its own and skip malformed ones, so one cannot stop a vault from opening; clock readings are checked so no record can be frozen against later edits |
+| Anyone who can reach a node | Storage up to the node's limits per account | Account records, membership documents and shares count against the quota; request bodies are limited per route before they are read; rate limits are per client address (behind a reverse proxy, with `--trust-proxy`). With open registration anyone can create accounts: use registration codes on the internet |
 | Someone on the network | Nothing beyond what the node sees | HTTPS; requests are signed with a timestamp and expire after 5 minutes |
 | Someone who gets a share link | The share, until it expires or is withdrawn | That is what a link is. Add a PIN so the link alone is not enough |
-| Someone who gets a share link but not the PIN | Nothing | The PIN is stretched with Argon2id and mixed into the key |
-| A person removed from a profile | What they already had | The profile key is rotated, so new records use a key they never receive |
+| Someone who gets a hosted share link but not the PIN | Nothing, unless they guess the PIN in 5 tries (1 in 200,000) | The node hands out the encrypted share only for a proof of the PIN and deletes it after 5 wrong tries in a row; it stores only a hash of the proof and never has the link's secret, so it cannot test PINs itself |
+| Someone who gets a self-contained link or share file but not the PIN | The share, after guessing the PIN offline | The link or file contains the encrypted share. The PIN is stretched with Argon2id (19 MiB, 2 passes) and mixed into the key, which slows guessing, but trying all 1,000,000 PINs takes hours on one computer |
+| A person removed from a profile | What they already had | The profile key is rotated, so new records use a key they never receive, and clients reject records from them dated after their write access ended |
 | Someone with a stolen, locked device | Ciphertext, until they guess the passphrase | Argon2id (64 MiB, 3 passes) per guess; the Secret Key is on the device, so the passphrase is the only barrier there |
-| A malicious imported file | Rendered as text | The interface never uses `innerHTML`; Trusted Types and a strict Content Security Policy are enforced; the XML reader ignores DTDs |
+| A malicious imported or attached file | Rendered as text | The interface never uses `innerHTML`; Trusted Types and a strict Content Security Policy are enforced, sent as a header by the bundled server and as a meta tag in both pages (the tag cannot set `frame-ancestors`); attachments open in a tab only as PDF, PNG, JPEG, WebP, GIF or plain text, anything else downloads; decompression is capped and nested archives are opened two levels deep; the XML reader ignores DTDs |
 | EvolveTech | Nothing | There is no EvolveTech server with your data; the public site serves static files |
 
 ## What is not protected
@@ -32,7 +35,9 @@ Please use GitHub's private vulnerability reporting on this repository rather th
   node/server.mjs --app web`) or install it from a reviewed checkout.
 - **Metadata.** Nodes learn which account owns which profile, who is a member, how many operations and
   chunks exist and when they change, and the network address of whoever connects. Sizes are padded to
-  buckets but not hidden. The bundled server does not log requests unless started with `--log`.
+  buckets but not hidden. The bundled server does not log requests unless started with `--log`. People
+  removed from a profile can still fetch its membership document (account ids, roles and public keys, not
+  names or records), so their devices can verify the removal.
 - **Recipients.** Anything you share can be kept, copied or printed by the recipient. Self-contained links
   and files enforce expiry in the viewer only.
 - **Lost credentials.** No one can reset a passphrase. Losing the passphrase, or losing both the device and
@@ -53,7 +58,7 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | Files | Random 256-bit key per file, 256 KiB chunks, AES-256-GCM, addressed by SHA-256 of ciphertext |
 | Key sharing | Ephemeral X25519 + HKDF-SHA-256 + AES-256-GCM to each member's X25519 key |
 | Invites | 128-bit invite secret; acceptance is HMAC'd and sealed to the inviter; 12-digit safety code from both parties' keys |
-| Shares | Random 128-bit secret (plus Argon2id(PIN), m = 19 MiB, t = 2) → HKDF → AES-256-GCM over deflated, padded JSON |
+| Shares | Random 128-bit secret, plus Argon2id(PIN) (m = 19 MiB, t = 2), into HKDF-SHA-256, then AES-256-GCM over deflated, padded JSON; salt from HKDF(secret). Hosted shares with a PIN: a separate HKDF proof of the PIN, of which the node stores only the SHA-256 |
 | Requests to nodes | Ed25519 over method, path, timestamp and SHA-256 of the body |
 
 Signing and X25519 operations use non-extractable Web Crypto key handles. While a vault is unlocked, the
@@ -65,5 +70,25 @@ drops it.
 
 - Manager certificates are not individually revocable; a client that has never seen a newer membership
   version relies on the node to refuse documents from removed managers.
+- A viewer or removed member who controls or colludes with a node can still add records dated before
+  their write access ended; clients cannot tell those from real history. Nodes cannot read the dates and
+  do not apply this check.
+- Keyrings saved before membership pinning pin only each profile's owner and newest key until a device with
+  pinning unlocks them; until then a node could hand a new device an older membership version with
+  the same epoch. Viewers listed before write windows existed are limited to the document's last change.
+- Record fields are not type-checked one by one: a field holding an object instead of text can set
+  attributes on the element that shows it (the Content Security Policy blocks scripts) or stop a view
+  from rendering.
+- Signed requests are not bound to one node: within the 5 minutes a signature is valid, a node can replay
+  a member's request to another node (metadata and availability, not record content).
+- "Signature valid" on a SMART Health Card means it was signed by the key published at the URL named in
+  the card; the issuer is not checked against a list of recognized issuers.
+- The 12-digit safety code is about 40 bits; someone holding an invite link could search for a key that
+  matches it with days of computing.
+- A cancelled invite can come back after two devices' keyrings are merged, and requests from one invite
+  stay approvable after it is used.
+- A manager can change another member's encryption key entry or the node list; membership documents have
+  no member limit, so a very large one is slow to verify.
+- Storage is isolated per origin: serve the app from an origin no other app uses.
 - No time-delayed emergency access yet.
-- No independent audit or fuzzing beyond the tests in `tests/`.
+- No independent audit by a third party, and no fuzzing beyond the tests in `tests/`.
