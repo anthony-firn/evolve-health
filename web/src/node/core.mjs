@@ -22,6 +22,7 @@ export const DEFAULT_CONFIG = {
   maxOpBytes: 1024 * 1024,
   inboxLimit: 200,
   inboxMessageBytes: 16384,
+  maxPinTries: 5,
   clockSkewMs: 5 * 60 * 1000,
 };
 
@@ -103,7 +104,7 @@ export class StorageNode {
     if (area === 'shares' && id) {
       checkId(id);
       if (!sub && method === 'PUT') return this.putShare(ctx, id);
-      if (!sub && method === 'GET') return this.getShare(id);
+      if (!sub && method === 'GET') return this.getShare(ctx, id);
       if (!sub && method === 'DELETE') return this.deleteShare(ctx, id);
       if (sub === 'log' && method === 'GET') return this.shareLog(ctx, id);
     }
@@ -380,27 +381,48 @@ export class StorageNode {
     const expires = Number(ctx.headers['eh-expires']);
     const maxExpiry = this.now() + this.config.maxShareDays * DAY;
     if (!Number.isFinite(expires) || expires <= this.now() || expires > maxExpiry) throw new HttpError(400, `Shares must expire within ${this.config.maxShareDays} days`);
+    const pinHash = ctx.headers['eh-pin-hash'];
+    if (hasPin(ctx.body) && !/^[A-Za-z0-9_-]{43}$/.test(pinHash || '')) throw new HttpError(400, 'A share with a PIN needs its PIN check: update Evolve Health and share again');
     if (await this.kv.has(`share/${id}`)) throw new HttpError(409, 'Share id already used');
     await this.charge(auth.acct, ctx.body.length);
     await this.kv.putBytes(`sharedata/${id}`, ctx.body);
-    await this.kv.putJSON(`share/${id}`, { id, creator: auth.acct, size: ctx.body.length, createdAt: this.now(), expiresAt: expires, opens: [] });
+    await this.kv.putJSON(`share/${id}`, { id, creator: auth.acct, size: ctx.body.length, createdAt: this.now(), expiresAt: expires, opens: [], ...(hasPin(ctx.body) && { pinHash, pinFailures: 0 }) });
     return json(201, { id, expiresAt: expires });
   }
 
-  async getShare(id) {
+  async getShare(ctx, id) {
     const meta = await this.kv.getJSON(`share/${id}`);
     if (!meta || meta.expiresAt <= this.now()) {
       if (meta) await this.removeShare(meta);
       throw new HttpError(404, 'This share has expired or was withdrawn');
     }
     const bytes = await this.kv.getBytes(`sharedata/${id}`);
-    await this.locked(`share/${id}`, async () => {
+    if (!meta.pinHash && bytes && hasPin(bytes)) {
+      // Stored before nodes checked PINs: handing it out would let anyone with the link guess the PIN offline.
+      throw new HttpError(410, 'This share was made with an older version of Evolve Health and can no longer be opened. Ask the person who shared it for a new link.');
+    }
+    const proof = ctx.headers['eh-share-pin'];
+    if (meta.pinHash && !proof) throw new HttpError(401, 'This share needs its PIN');
+    return this.locked(`share/${id}`, async () => {
       const m = await this.kv.getJSON(`share/${id}`);
-      if (!m) return;
+      if (!m) throw new HttpError(404, 'This share has expired or was withdrawn');
+      if (m.pinHash) {
+        const ok = /^[A-Za-z0-9_-]{43}$/.test(proof) && equalText(b64url(await sha256(fromB64url(proof))), m.pinHash);
+        m.pinFailures = ok ? 0 : (m.pinFailures || 0) + 1;
+        if (m.pinFailures >= this.config.maxPinTries) {
+          await this.removeShare(m);
+          throw new HttpError(410, 'Too many wrong PINs: the share was deleted. Ask the person who shared it for a new link.');
+        }
+        if (!ok) {
+          await this.kv.putJSON(`share/${id}`, m);
+          const left = this.config.maxPinTries - m.pinFailures;
+          throw new HttpError(403, `That PIN is not right. ${left} ${left === 1 ? 'try' : 'tries'} left before the share is deleted.`);
+        }
+      }
       m.opens = [...m.opens, this.now()].slice(-100); // times only; no addresses are recorded
       await this.kv.putJSON(`share/${id}`, m);
+      return { status: 200, bytes, headers: { 'eh-expires': String(meta.expiresAt) } };
     });
-    return { status: 200, bytes, headers: { 'eh-expires': String(meta.expiresAt) } };
   }
 
   async shareMeta(ctx, id) {
@@ -439,6 +461,13 @@ export class StorageNode {
 }
 
 function checkId(id) { if (!ID.test(id)) throw new HttpError(400, 'Bad id'); }
+/** Share packages start with [format version 1, has PIN]. */
+const hasPin = (bytes) => bytes.length > 1 && bytes[0] === 1 && bytes[1] === 1;
+function equalText(a, b) {
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < Math.min(a.length, b.length); i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
 function lower(headers) {
   const out = {};
   for (const [k, v] of Object.entries(headers)) out[k.toLowerCase()] = v;

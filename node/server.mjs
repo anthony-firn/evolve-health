@@ -49,7 +49,7 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
   function cors(req, res) {
     res.setHeader('Access-Control-Allow-Origin', allowOrigin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, eh-expires, eh-node-code');
+    res.setHeader('Access-Control-Allow-Headers', 'authorization, content-type, eh-expires, eh-node-code, eh-pin-hash, eh-share-pin');
     res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, OPTIONS');
     res.setHeader('Access-Control-Expose-Headers', 'eh-expires');
     res.setHeader('Access-Control-Max-Age', '600');

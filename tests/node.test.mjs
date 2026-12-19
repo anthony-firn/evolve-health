@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from '../node/server.mjs';
 import { Vault } from '../web/src/core/vault.mjs';
-import { signedString } from '../web/src/node/core.mjs';
+import { signedString, StorageNode, MemoryKV } from '../web/src/node/core.mjs';
+import { fetchShare } from '../web/src/core/sync.mjs';
+import { sealShare, openShare, pinProof, pinProofHash } from '../web/src/share/package.mjs';
 import { sign } from '../web/src/lib/crypto.mjs';
 import { b64url } from '../web/src/lib/bytes.mjs';
 
@@ -61,6 +63,41 @@ test('one bad operation in a batch is skipped; the rest are stored', async () =>
   const forged = { ...env, id: 'AAAAAAAAAAAAAAAAAAAAAA', sig: (env.sig[0] === 'A' ? 'B' : 'A') + env.sig.slice(1) };
   const res = await v.client(url).request('POST', `/v1/spaces/${space.id}/ops`, { session: v.session, body: { ops: [forged, null, { ...env, id: 7 }, env] } });
   assert.deepEqual([res.added, res.rejected], [1, 3]);
+});
+
+test('hosted shares with a PIN: the node checks the PIN and deletes the share after 5 wrong tries', async () => {
+  const { url } = await node();
+  const v = await person('Pia');
+  await v.addNode(url);
+  const sealed = await sealShare({ v: 1, kind: 'evolve-health-share', id: 'x', records: [], files: {} }, { pin: '123456' });
+  const right = await pinProof(sealed.secret, '123 456');
+  const wrong = await pinProof(sealed.secret, '000000');
+  const until = Date.now() + 60000;
+  await assert.rejects(v.publishShare(url, sealed.bytes, until), /PIN/, 'a PIN share must come with its check');
+  const id = await v.publishShare(url, sealed.bytes, until, await pinProofHash(right));
+  const status = (code, text = '') => (err) => err.status === code && err.message.includes(text);
+  await assert.rejects(fetchShare(url, id), status(401, 'PIN'));
+  for (const left of [4, 3, 2, 1]) await assert.rejects(fetchShare(url, id, wrong), status(403, `${left}`));
+  const got = await fetchShare(url, id, right);
+  assert.equal((await openShare(got.bytes, sealed.secret, '123456')).id, 'x');
+  for (let i = 0; i < 4; i++) await assert.rejects(fetchShare(url, id, wrong), status(403), 'the right PIN reset the count');
+  await assert.rejects(fetchShare(url, id, wrong), status(410, 'deleted'));
+  await assert.rejects(fetchShare(url, id, right), status(404));
+  assert.equal((await v.shareLog(url, await v.publishShare(url, (await sealShare({ id: 'y' })).bytes, until))).opens.length, 0);
+});
+
+test('PIN shares stored by an older node fail closed with a clear message', async () => {
+  const n = new StorageNode({ kv: new MemoryKV() });
+  const store = async (id, bytes) => {
+    await n.kv.putBytes(`sharedata/${id}`, bytes);
+    await n.kv.putJSON(`share/${id}`, { id, creator: 'c', size: bytes.length, createdAt: Date.now(), expiresAt: Date.now() + 60000, opens: [] });
+  };
+  await store('legacyPinShare0001', (await sealShare({ id: 'p' }, { pin: '111111' })).bytes);
+  await store('legacyOpenShare001', (await sealShare({ id: 'o' })).bytes);
+  const pinned = await n.handle({ method: 'GET', path: '/v1/shares/legacyPinShare0001' });
+  assert.equal(pinned.status, 410);
+  assert.match(pinned.json.error, /older version/);
+  assert.equal((await n.handle({ method: 'GET', path: '/v1/shares/legacyOpenShare001' })).status, 200);
 });
 
 test('managers can add helpers but not other managers; owners can', async () => {

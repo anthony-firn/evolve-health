@@ -2,8 +2,8 @@
 // decryption happens here, and nothing is sent anywhere (hosted shares are fetched once from the
 // node named in the link).
 import { fill, h, icon, button, field, clear, downloadBlob, toast, spinner, pickFiles } from './dom.mjs';
-import { openShare, parseShareUrl, needsPin, readShareFile, parseShareCode, PinRequired } from '../share/package.mjs';
-import { fetchShare, nodeLabel } from '../core/sync.mjs';
+import { openShare, parseShareUrl, needsPin, readShareFile, parseShareCode, pinProof, PinRequired } from '../share/package.mjs';
+import { fetchShare, nodeLabel, NodeError } from '../core/sync.mjs';
 import { toBundle } from '../health/fhir.mjs';
 import { KINDS, ORDER, PROFILE_FIELDS, pluralFor, fmtDate, fmtSize, ageFrom, cap, vitalText, isActive } from '../health/model.mjs';
 import { fromB64url } from '../lib/bytes.mjs';
@@ -16,7 +16,7 @@ function message(title, ...body) {
   fill(root, h('div.page.narrow', h('h1', title), ...body.map((b) => (b instanceof Node ? b : h('p', b)))));
 }
 
-async function askPin(bytes, secret, error = '') {
+async function askPin(error = '') {
   const pin = h('input', { type: 'text', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 8, autofocus: true });
   const err = h('p.error', { role: 'alert' }, error);
   return new Promise((resolve) => {
@@ -28,14 +28,28 @@ async function askPin(bytes, secret, error = '') {
   });
 }
 
-async function unlock(bytes, secret) {
-  let pin = null, error = '';
+async function unlock(bytes, secret, known = null) {
+  let pin = known, error = '';
   for (;;) {
-    if (needsPin(bytes)) pin = await askPin(bytes, secret, error);
+    if (needsPin(bytes) && pin === null) pin = await askPin(error);
     fill(root, h('div.page.narrow', spinner('Decrypting on this device…')));
     try { return await openShare(bytes, secret, pin); } catch (err) {
-      if (err instanceof PinRequired || (needsPin(bytes) && err.name === 'DecryptError')) { error = 'That PIN doesn’t open this share.'; continue; }
+      if (err instanceof PinRequired || (needsPin(bytes) && err.name === 'DecryptError')) { error = 'That PIN doesn’t open this share.'; pin = null; continue; }
       throw err;
+    }
+  }
+}
+
+/** Hosted shares with a PIN: the node hands out the package only for the right PIN. */
+async function fetchHosted({ node, id, secret }) {
+  let pin = null;
+  for (;;) {
+    fill(root, h('div.page.narrow', spinner(`Fetching the encrypted share from ${nodeLabel(node)}…`)));
+    try {
+      return { ...(await fetchShare(node, id, pin === null ? undefined : await pinProof(secret, pin))), pin };
+    } catch (err) {
+      if (!(err instanceof NodeError) || (err.status !== 401 && err.status !== 403)) throw err;
+      pin = await askPin(err.status === 403 ? err.message : '');
     }
   }
 }
@@ -44,12 +58,9 @@ async function boot() {
   const parsed = parseShareUrl(location.hash);
   if (!parsed) return fileForm();
   try {
-    let bytes = parsed.bytes;
-    if (parsed.mode === 'node') {
-      fill(root, h('div.page.narrow', spinner(`Fetching the encrypted share from ${nodeLabel(parsed.node)}…`)));
-      ({ bytes } = await fetchShare(parsed.node, parsed.id));
-    }
-    show(await unlock(bytes, parsed.secret));
+    let bytes = parsed.bytes, pin = null;
+    if (parsed.mode === 'node') ({ bytes, pin } = await fetchHosted(parsed));
+    show(await unlock(bytes, parsed.secret, pin));
   } catch (err) {
     if (err.name === 'DecryptError') message('This link is damaged', 'Part of the link is missing or changed. Ask for it to be sent again, and copy the whole link.');
     else message('This share can’t be opened', err.message, h('p.muted', 'It may have expired or been withdrawn by the person who shared it.'));

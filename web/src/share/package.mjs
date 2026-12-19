@@ -1,9 +1,11 @@
 // A share for a professional is one sealed package: the chosen records (and files), compressed,
 // padded and encrypted with a fresh random key. The key travels only in the link's #fragment,
 // which browsers never send to any server. An optional PIN, said out loud at the front desk,
-// is stretched with Argon2id and mixed into the key, so a forwarded link alone is not enough.
+// is stretched with Argon2id and mixed into the key. For hosted links the node also checks a proof of
+// the PIN before it hands out the encrypted package, and deletes the share after a few wrong tries; a
+// self-contained link or file already holds the package, so there the PIN only slows down a guesser.
 import { b64url, fromB64url, utf8, fromUtf8, randomBytes, concat, base32, fromBase32, groupCode } from '../lib/bytes.mjs';
-import { aesKey, seal, open, hkdf, pad, unpad } from '../lib/crypto.mjs';
+import { aesKey, seal, open, hkdf, pad, unpad, sha256 } from '../lib/crypto.mjs';
 import { argon2id, PIN_KDF } from '../lib/kdf.mjs';
 import { deflateRaw, inflateRaw } from '../health/shc.mjs';
 
@@ -11,14 +13,26 @@ const VERSION = 1;
 export const INLINE_LIMIT = 60000; // characters of link a browser and most chat apps accept
 const OPEN_LIMIT = 256 * 1024 * 1024; // largest package a viewer inflates (a node accepts 64 MiB sealed)
 
+const stretchPin = (pin, salt) => argon2id(utf8(String(pin).replace(/\s/g, '')), salt, PIN_KDF, 32);
+
 async function shareKey(secret, pin, salt) {
-  const extra = pin ? await argon2id(utf8(String(pin).replace(/\s/g, '')), salt, PIN_KDF, 32) : new Uint8Array();
+  const extra = pin ? await stretchPin(pin, salt) : new Uint8Array();
   return aesKey(await hkdf(concat(secret, extra), 'evolve-health/v1/share', 32, salt));
 }
 
+// Derived from the link's secret, so a viewer can prove the PIN to a node before it has the package.
+const shareSalt = (secret) => hkdf(secret, 'evolve-health/v1/share-salt', 16);
+
+/** What a viewer sends a node to show it has the PIN. The node stores only its hash and lacks the secret. */
+export async function pinProof(secret, pin) {
+  const salt = await shareSalt(secret);
+  return b64url(await hkdf(concat(secret, await stretchPin(pin, salt)), 'evolve-health/v1/share-pin', 32, salt));
+}
+export const pinProofHash = async (proof) => b64url(await sha256(fromB64url(proof)));
+
 export async function sealShare(pkg, { pin } = {}) {
   const secret = randomBytes(16);
-  const salt = randomBytes(16);
+  const salt = await shareSalt(secret);
   const header = concat(new Uint8Array([VERSION, pin ? 1 : 0]), salt);
   const body = pad(await deflateRaw(utf8(JSON.stringify(pkg))));
   const sealed = await seal(await shareKey(secret, pin, salt), body, header);

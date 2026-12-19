@@ -3,7 +3,7 @@ import { fill, h, icon, button, field, toast, clear, confirmDialog, downloadBlob
 import { app as appState, go } from '../main.mjs';
 import { presetsFor, presetById, proposal, GUARDED_NOTICE, USE_NOTICE } from '../../health/presets.mjs';
 import { KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, recordTitle, recordSub, fmtDate, fmtSize } from '../../health/model.mjs';
-import { sealShare, shareUrl, shareCode, shareFile, cleanRecord, INLINE_LIMIT } from '../../share/package.mjs';
+import { sealShare, shareUrl, shareCode, shareFile, cleanRecord, pinProof, pinProofHash, INLINE_LIMIT } from '../../share/package.mjs';
 import { b64url, randomId } from '../../lib/bytes.mjs';
 import { qrSvg, fitsQr } from '../qr-svg.mjs';
 import { nodeLabel, BROWSER_NODE, SAMPLE_NODE } from '../../core/sync.mjs';
@@ -115,7 +115,7 @@ export async function wizard(app, space, query) {
         })),
         h('div.form-grid',
           field({ label: 'Expires after', hint: 'After this the viewer refuses to open it; hosted copies are deleted from the node.' }, expires),
-          h('div.field', h('label.check', pin, ' Also require a 6-digit PIN'), h('p.hint', 'Tell them the PIN in person or by phone. Someone who only gets the link can’t open it.'))),
+          h('div.field', h('label.check', pin, ' Also require a 6-digit PIN'), h('p.hint', 'Tell them the PIN in person or by phone. A hosted link opens only with the PIN, and the node deletes the share after 5 wrong tries. A self-contained link or file carries the encrypted records, so there the PIN only slows down someone who has it: a computer can try every PIN in hours.'))),
         h('p.notice', icon('shield', { size: 16 }), ' Every share carries this notice: “', USE_NOTICE, '”'),
         error,
         h('div.actions', button('Back', () => { state.step = 'review'; draw(); }), button('Create share', async () => {
@@ -170,7 +170,7 @@ async function create(app, space, state) {
   state.result = { secret, bytes, pkg };
   let link = null, code = null, nodeId = null;
   if (state.method === 'hosted') {
-    nodeId = await app.vault.publishShare(state.node, bytes, pkg.expiresAt);
+    nodeId = await app.vault.publishShare(state.node, bytes, pkg.expiresAt, state.pinValue && await pinProofHash(await pinProof(secret, state.pinValue)));
     link = shareUrl(app.viewerUrl, { secret, node: state.node, id: nodeId });
   } else if (state.method === 'link' || state.method === 'print') {
     link = shareUrl(app.viewerUrl, { secret, bytes });

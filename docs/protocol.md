@@ -80,8 +80,10 @@ grant to the membership; the invited person verifies the inviter's keys against 
 ## Shares
 
 ```
-secret  16 random bytes; optional PIN → Argon2id(PIN, salt, m = 19456, t = 2, p = 1)
+secret  16 random bytes; salt = HKDF-SHA-256(secret, "evolve-health/v1/share-salt"), 16 bytes
+pinKey  optional PIN → Argon2id(PIN, salt, m = 19456, t = 2, p = 1)
 key     HKDF-SHA-256(secret ‖ pinKey, salt, "evolve-health/v1/share")
+proof   HKDF-SHA-256(secret ‖ pinKey, salt, "evolve-health/v1/share-pin"), hosted shares with a PIN only
 bytes   [1, hasPin, salt(16)] ‖ AES-GCM(key, pad(deflate-raw(JSON package)), aad = first 18 bytes)
 links   viewer#1.<secret>.<bytes>             self-contained
         viewer#n.<secret>.<id>.<node>         hosted (node is URL-encoded; everything after the 3rd dot)
@@ -90,6 +92,12 @@ files   { format: "evolve-health-share", v: 1, data } + share code (secret in ba
 
 The package holds `{ id, createdAt, expiresAt, recipient, purpose, notice, from, subject, profile,
 records, files }`. Viewers refuse expired packages; nodes delete hosted ones at expiry.
+
+A hosted share with a PIN is uploaded with `EH-Pin-Hash: base64url(SHA-256(proof))`, and the node hands it
+out only with `EH-Share-Pin: proof`: 401 without it, 403 with a wrong one, and after 5 wrong tries in a row
+the share is deleted (410). The node never has the secret, so it cannot test PINs itself. Hosted PIN shares
+stored before nodes checked PINs are refused (410). Self-contained links and files carry the package, so
+their PIN can be guessed offline (1,000,000 Argon2id runs).
 
 ## Node API
 
@@ -113,8 +121,8 @@ the node accepts timestamps within 5 minutes.
 | `GET /v1/spaces/:space/ops?after=n` | members | `{ ops, next, more }` in node order |
 | `POST /v1/spaces/:space/blobs` | members | `{ hashes }` → `{ missing }` |
 | `PUT` · `GET /v1/spaces/:space/blobs/:hash` | helpers and above · members | chunk must hash to its name |
-| `PUT /v1/shares/:id` | any registered account | raw bytes, header `EH-Expires: <ms>` |
-| `GET /v1/shares/:id` | anyone | raw bytes; records the time (only) of each open |
+| `PUT /v1/shares/:id` | any registered account | raw bytes, header `EH-Expires: <ms>`, and `EH-Pin-Hash` for a share with a PIN |
+| `GET /v1/shares/:id` | anyone with the link (and `EH-Share-Pin` for a PIN) | raw bytes; records the time (only) of each open |
 | `GET /v1/shares/:id/log` · `DELETE /v1/shares/:id` | creator | opens, or withdraw |
 
 Storage written to a profile counts against its owner's quota; shares count against their creator.

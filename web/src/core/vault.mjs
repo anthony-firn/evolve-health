@@ -668,9 +668,11 @@ export class Vault {
 
   // ---- shares for professionals, hosted on a node ----
 
-  async publishShare(url, bytes, expiresAt) {
+  /** `pinHash`: for shares with a PIN, so the node can check it (see `pinProof` in share/package.mjs). */
+  async publishShare(url, bytes, expiresAt, pinHash) {
     const id = randomId(16);
-    await this.client(url).request('PUT', `/v1/shares/${id}`, { session: this.session, body: bytes, headers: { 'eh-expires': String(expiresAt) } });
+    const headers = { 'eh-expires': String(expiresAt), ...(pinHash && { 'eh-pin-hash': pinHash }) };
+    await this.client(url).request('PUT', `/v1/shares/${id}`, { session: this.session, body: bytes, headers });
     return id;
   }
   withdrawShare(url, id) { return this.client(url).request('DELETE', `/v1/shares/${id}`, { session: this.session }); }

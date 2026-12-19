@@ -103,8 +103,8 @@ export class NodeClient {
   info() { return this.request('GET', '/v1/info'); }
 }
 
-/** Fetch a share package without any account (used by the professional's viewer). */
-export async function fetchShare(nodeUrl, id) {
-  const { bytes, headers } = await new NodeClient(nodeUrl).request('GET', `/v1/shares/${id}`, { raw: true });
+/** Fetch a share package without any account (used by the professional's viewer). `pinProof` for PIN shares. */
+export async function fetchShare(nodeUrl, id, pinProof) {
+  const { bytes, headers } = await new NodeClient(nodeUrl).request('GET', `/v1/shares/${id}`, { raw: true, headers: pinProof ? { 'eh-share-pin': pinProof } : {} });
   return { bytes, expiresAt: Number(headers['eh-expires']) || null };
 }
