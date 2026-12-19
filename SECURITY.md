@@ -14,9 +14,9 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 |---|---|---|
 | A storage-node operator, or anyone who copies a node's disk | Account public keys, sealed keyrings, profile ids, membership (public keys and roles), padded ciphertext, share sizes and open times | Content is AES-256-GCM encrypted on the device; keyrings need the passphrase **and** the 128-bit Secret Key, which the node never receives |
 | A node trying to read or join a profile | Nothing | Membership documents are signed by the owner or an owner-certified manager; clients verify signatures, pin the inviter's keys from the invite link, and pin each profile's owner and the newest membership version and epoch a node has held in the sealed keyring, so a node cannot swap the owner, or roll membership back on a device whose keyring has that pin (see Known gaps) |
-| A node altering or replaying data | Altered or forged operations are rejected; an operation seen before is ignored | Every operation is signed (Ed25519) and authenticated (GCM with the profile, operation id, epoch and author as associated data). A node can still withhold operations, replay a member's signed request to another node within 5 minutes, and add back-dated records together with a viewer or removed member (see Known gaps) |
+| A node altering or replaying data | Altered or forged operations are rejected; an operation seen before is ignored | Every operation is signed (Ed25519) and authenticated (GCM with the profile, operation id, epoch and author as associated data). A node can still withhold operations, replay a member's signed request to another node within 5 minutes, and, together with a viewer or removed member, add records dated before that person's write access ended, which can delete or overwrite any record not edited since then (see Known gaps) |
 | A helper with bad intent, or a buggy device | What helpers can do: add and change records | Clients check every operation on its own and skip malformed ones, so one cannot stop a vault from opening; clock readings are checked so no record can be frozen against later edits |
-| Anyone who can reach a node | Storage up to the node's limits per account | Account records, membership documents and shares count against the quota; request bodies are limited per route before they are read; rate limits are per client address (behind a reverse proxy, with `--trust-proxy`). With open registration anyone can create accounts: use registration codes on the internet |
+| Anyone who can reach a node | Storage up to the node's limits per account | Everything stored counts against the quota: operations and file chunks as stored, membership documents, shares and the account record; request bodies are limited per route before they are read; rate limits are per client address (behind a reverse proxy, with `--trust-proxy`). With open registration anyone can create accounts: use registration codes on the internet |
 | Someone on the network | Nothing beyond what the node sees | HTTPS; requests are signed with a timestamp and expire after 5 minutes, and a node accepts each signed change once (it remembers them in memory, so not across a restart) |
 | Someone who gets a share link | The share, until it expires or is withdrawn | That is what a link is. Add a PIN so the link alone is not enough |
 | Someone who gets a hosted share link but not the PIN | Nothing, unless they guess the PIN in 5 tries (1 in 200,000) | The node hands out the encrypted share only for a proof of the PIN and deletes it after 5 wrong tries in a row; it stores only a hash of the proof and never has the link's secret, so it cannot test PINs itself |
@@ -51,10 +51,10 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | Purpose | Construction |
 |---|---|
 | Passphrase stretching | Argon2id, m = 64 MiB, t = 3, p = 1, 16-byte salt (Rust `argon2` crate compiled to WebAssembly, run in a worker) |
-| Account key | HKDF-SHA-256(Argon2id(passphrase) ‖ Secret Key, info = account id) → AES-256-GCM |
+| Account key | HKDF-SHA-256(Argon2id(passphrase) followed by the Secret Key, info = account id), used as an AES-256-GCM key |
 | Node sign-in proof | HKDF-SHA-256(Secret Key); the node stores only its SHA-256 |
 | Identity | Ed25519 signing key and X25519 key per account (Web Crypto); account id = first 128 bits of SHA-256(Ed25519 public key) |
-| Profile data | Random 256-bit key per profile epoch; operations padded to 256 B…64 KiB buckets, AES-256-GCM, Ed25519-signed |
+| Profile data | Random 256-bit key per profile epoch; operations padded to buckets from 256 B to 64 KiB, AES-256-GCM, Ed25519-signed |
 | Files | Random 256-bit key per file, 256 KiB chunks, AES-256-GCM, addressed by SHA-256 of ciphertext |
 | Key sharing | Ephemeral X25519 + HKDF-SHA-256 + AES-256-GCM to each member's X25519 key |
 | Invites | 128-bit invite secret; acceptance is HMAC'd and sealed to the inviter; 12-digit safety code from both parties' keys |
@@ -71,8 +71,10 @@ drops it.
 - Manager certificates are not individually revocable; a client that has never seen a newer membership
   version relies on the node to refuse documents from removed managers.
 - A viewer or removed member who controls or colludes with a node can still add records dated before
-  their write access ended; clients cannot tell those from real history. Nodes cannot read the dates and
-  do not apply this check.
+  their write access ended. Such a record can delete or overwrite any record nobody has edited since then,
+  and clients cannot tell it from real history. The window ends at the clock reading of whoever changed
+  their access; records they wrote dated up to 10 minutes ahead can move that reading, and so the end of
+  their window, up to 10 minutes later. Nodes cannot read the dates and do not apply this check.
 - Pins travel in the sealed keyring, which the node stores. A node that keeps an older keyring together
   with an older membership document can hand them to a new device signing in with the Emergency Kit: that
   device then trusts the older membership, for example one that still lists a removed helper, and seals

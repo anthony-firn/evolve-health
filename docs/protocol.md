@@ -83,9 +83,9 @@ grant to the membership; the invited person verifies the inviter's keys against 
 
 ```
 secret  16 random bytes; salt = HKDF-SHA-256(secret, "evolve-health/v1/share-salt"), 16 bytes
-pinKey  optional PIN → Argon2id(PIN, salt, m = 19456, t = 2, p = 1)
+pinKey  only with a PIN: Argon2id(PIN, salt, m = 19456, t = 2, p = 1)
 key     HKDF-SHA-256(secret ‖ pinKey, salt, "evolve-health/v1/share")
-proof   HKDF-SHA-256(secret ‖ pinKey, salt, "evolve-health/v1/share-pin"), hosted shares with a PIN only
+proof   HKDF-SHA-256 of the same input and salt as key, info "evolve-health/v1/share-pin"; hosted shares with a PIN only
 bytes   [1, hasPin, salt(16)] ‖ AES-GCM(key, pad(deflate-raw(JSON package)), aad = first 18 bytes)
 links   viewer#1.<secret>.<bytes>             self-contained
         viewer#n.<secret>.<id>.<node>         hosted (node is URL-encoded; everything after the 3rd dot)
@@ -132,7 +132,8 @@ that time.
 
 Storage written to a profile counts against its owner's quota (each operation as stored, plus 128 bytes
 for its index; envelopes must have `v` 1, a positive integer epoch and a text author), including its membership document (at
-least 16 KiB, so removing someone never runs into the quota); shares count against their creator, and the
+least 16 KiB, which leaves room to remove people from a small profile; growth past what was charged is
+refused with 507 when the owner is at quota); shares count against their creator, and the
 account record (sealed keyring) against the account. The bundled server limits each route's body before
 reading it (shares: the share limit; operations: 16 MiB; membership: 4 MiB; keyring: 3 MiB; file chunks:
 300 KiB; inbox: 16 KiB; anything else: 64 KiB), and bodies over 1 MiB need a signature header naming an

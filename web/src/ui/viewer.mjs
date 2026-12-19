@@ -34,7 +34,7 @@ async function unlock(bytes, secret, known = null) {
     if (needsPin(bytes) && pin === null) pin = await askPin(error);
     fill(root, h('div.page.narrow', spinner('Decrypting on this device…')));
     try { return await openShare(bytes, secret, pin); } catch (err) {
-      if (err instanceof PinRequired || (needsPin(bytes) && err.name === 'DecryptError')) { error = 'That PIN doesn’t open this share.'; pin = null; continue; }
+      if (err instanceof PinRequired || (needsPin(bytes) && err.name === 'DecryptError')) { error = 'That PIN does not open this share.'; pin = null; continue; }
       throw err;
     }
   }
@@ -44,7 +44,7 @@ async function unlock(bytes, secret, known = null) {
 async function fetchHosted({ node, id, secret }) {
   let pin = null;
   for (;;) {
-    fill(root, h('div.page.narrow', spinner(`Fetching the encrypted share from ${nodeLabel(node)}…`)));
+    fill(root, h('div.page.narrow', spinner(`Fetching the encrypted share from ${nodeLabel(node)}...`)));
     try {
       return { ...(await fetchShare(node, id, pin === null ? undefined : await pinProof(secret, pin))), pin };
     } catch (err) {
