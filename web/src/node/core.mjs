@@ -56,14 +56,11 @@ export class StorageNode {
 
   /** Serialize work per key (appends and usage counters must not interleave). */
   async locked(key, fn) {
-    const prev = this.locks.get(key) || Promise.resolve();
-    let release;
-    const next = new Promise((r) => (release = r));
-    this.locks.set(key, prev.then(() => next));
-    await prev;
-    try { return await fn(); } finally {
-      release();
-      if (this.locks.get(key) === next || this.locks.size > 1000) this.locks.delete(key);
+    const run = (this.locks.get(key) || Promise.resolve()).then(fn);
+    const tail = run.catch(() => {}); // the next caller waits for this one, whatever its outcome
+    this.locks.set(key, tail);
+    try { return await run; } finally {
+      if (this.locks.get(key) === tail) this.locks.delete(key); // nobody queued behind us
     }
   }
 

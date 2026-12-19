@@ -10,6 +10,7 @@ import { createAccount } from '../web/src/core/account.mjs';
 import { newMembership } from '../web/src/core/membership.mjs';
 import { Vault } from '../web/src/core/vault.mjs';
 import { signedString, StorageNode, MemoryKV } from '../web/src/node/core.mjs';
+import { FsKV } from '../node/fs-kv.mjs';
 import { fetchShare } from '../web/src/core/sync.mjs';
 import { sealShare, openShare, pinProof, pinProofHash } from '../web/src/share/package.mjs';
 import { sign } from '../web/src/lib/crypto.mjs';
@@ -199,6 +200,29 @@ test('a signature counts once however it is spelled', async () => {
   const respelled = { ...req, headers: { ...req.headers, authorization: req.headers.authorization.replace(sig, sig.slice(0, -1) + other) } };
   assert.equal((await n.handle(respelled)).status, 401);
   assert.equal((await call('GET', '/v1/info')).status, 200);
+});
+
+test('per-key locks hold however many keys a node has used: quota counters and PIN tries', async () => {
+  const { n, s, call } = await direct({}, new FsKV(await mkdtemp(join(tmpdir(), 'eh-locks-'))));
+  for (let i = 0; i < 1001; i++) await n.locked(`fill/${i}`, async () => {});
+  assert.equal(n.locks.size, 0, 'finished work leaves no lock behind');
+  const usage = async () => (await n.kv.getJSON(`account/${s.acct}`)).usage;
+  const before = await usage();
+  await Promise.all(Array.from({ length: 50 }, () => n.charge(s.acct, 10)));
+  assert.equal(await usage(), before + 500, 'no charge is lost');
+  const { secret, bytes } = await sealShare({ kind: 'evolve-health-share', records: [] }, { pin: '123456' });
+  const id = randomId(16);
+  const headers = { 'eh-expires': String(Date.now() + 3600000), 'eh-pin-hash': await pinProofHash(await pinProof(secret, '123456')) };
+  assert.equal((await call('PUT', `/v1/shares/${id}`, bytes, headers)).status, 201);
+  const pending = [];
+  for (let i = 0; i < 200; i++) { // guesses keep arriving while earlier ones are being checked
+    pending.push(n.handle({ method: 'GET', path: `/v1/shares/${id}`, headers: { 'eh-share-pin': b64url(crypto.getRandomValues(new Uint8Array(32))) } }));
+    if (i % 3 === 2) await new Promise((r) => setTimeout(r, 0));
+  }
+  const count = {};
+  for (const r of await Promise.all(pending)) count[r.status] = (count[r.status] || 0) + 1;
+  assert.deepEqual([count[403], count[410]], [4, 1], JSON.stringify(count));
+  assert.equal(n.locks.size, 0);
 });
 
 /** Send the headers of a request with a body that never arrives; resolves with the status, or 'waiting'. */
