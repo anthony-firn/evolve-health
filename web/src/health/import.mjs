@@ -5,8 +5,12 @@ import { resourcesFrom, fromResources } from './fhir.mjs';
 import { looksLikeShc, jwsList, decodeCard } from './shc.mjs';
 import { looksLikeCcda, fromCcda } from './ccda.mjs';
 import { isZip, readZip } from './zip.mjs';
+import { badField } from './model.mjs';
 
 const DOC_TYPES = /^(application\/pdf|image\/)/;
+/** Whether a profile would accept this as stored (after JSON); see badField. */
+const fits = (kind, data) => !badField(kind, JSON.parse(JSON.stringify(data)));
+const UNFIT = 'Entries with unexpected values';
 const guessType = (name) => ({ pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', heic: 'image/heic', webp: 'image/webp', gif: 'image/gif', txt: 'text/plain', xml: 'text/xml', json: 'application/json' }[name.split('.').pop().toLowerCase()] || 'application/octet-stream');
 
 /**
@@ -18,8 +22,8 @@ export async function importFile({ name, type, bytes }, budget = { depth: 0, ent
   type = type || guessType(name);
   const result = { profile: {}, records: [], skipped: {}, cards: [], notes: [] };
   const merge = (r) => {
-    Object.assign(result.profile, Object.fromEntries(Object.entries(r.profile || {}).filter(([, v]) => v)));
-    result.records.push(...r.records);
+    Object.assign(result.profile, Object.fromEntries(Object.entries(r.profile || {}).filter(([k, v]) => v && fits('profile', { [k]: v }))));
+    for (const x of r.records) if (fits(x.kind, x.data)) result.records.push(x); else result.skipped[UNFIT] = (result.skipped[UNFIT] || 0) + 1;
     for (const [k, v] of Object.entries(r.skipped || {})) result.skipped[k] = (result.skipped[k] || 0) + v;
   };
   const source = (extra = {}) => ({ type: extra.type || 'file', name, at: new Date().toISOString().slice(0, 10), ...extra });

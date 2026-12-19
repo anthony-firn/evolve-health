@@ -4,7 +4,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildSample } from '../web/src/ui/sample.mjs';
 import { toBundle, resourcesFrom, fromResources } from '../web/src/health/fhir.mjs';
-import { recordTitle } from '../web/src/health/model.mjs';
+import { recordTitle, badField } from '../web/src/health/model.mjs';
 
 let vault;
 before(async () => { vault = await buildSample(); });
@@ -88,5 +88,6 @@ test('export then import keeps every record and its title', () => {
     const got = back.records.map((r) => `${r.kind}|${recordTitle(r)}`).sort();
     assert.deepEqual(got, want);
     assert.deepEqual(back.skipped, {});
+    for (const r of back.records) assert.equal(badField(r.kind, JSON.parse(JSON.stringify(r.data))), null, `${r.kind} ${recordTitle(r)}`);
   }
 });

@@ -5,6 +5,7 @@
 import { b64url, fromB64url, utf8, fromUtf8, randomId, concat } from '../lib/bytes.mjs';
 import { aesKey, seal, open, sign, verify, pad, unpad, sha256 } from '../lib/crypto.mjs';
 import { ROLES } from './membership.mjs';
+import { badField } from '../health/model.mjs';
 
 /** Operations dated further ahead of this device's clock wait until then (twice the nodes' request skew). */
 export const MAX_AHEAD_MS = 10 * 60 * 1000;
@@ -37,9 +38,9 @@ const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const text = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max;
 const wellFormed = (env) => text(env.id, 64) && OP_ID.test(env.id) && Number.isSafeInteger(env.epoch) && env.epoch > 0
   && text(env.author, 64) && typeof env.c === 'string' && typeof env.sig === 'string';
-/** A whole record, or a deletion, stamped with a clock reading. */
+/** A whole record whose fields are what this app writes (see health/model.mjs), or a deletion, stamped with a clock reading. */
 const validOp = (op) => isObject(op) && text(op.rid, 128) && text(op.kind, 64) && text(op.hlc, 80) && HLC.test(op.hlc)
-  && (op.del === true || (!op.del && isObject(op.data)));
+  && (op.del === true || (!op.del && badField(op.kind, op.data) === null));
 export const CHUNK = 262140; // padded chunks are exactly 256 KiB
 
 export class Space {
@@ -133,9 +134,11 @@ export class Space {
 
   async write(kind, data, rid = randomId(12), del = false) {
     if (!this.canWrite()) throw new Error('You can view this profile but not change it');
-    const op = { rid, kind, data, del, hlc: this.clock.now() };
+    const json = JSON.stringify({ rid, kind, data, del, hlc: this.clock.now() });
+    const bad = del ? null : badField(kind, JSON.parse(json).data); // every device, this one too, would skip it
+    if (bad) throw new Error(`Not saved: unexpected value in "${bad}"`);
     const env = { v: 1, space: this.id, id: randomId(16), epoch: this.epoch, author: this.session.acct };
-    env.c = b64url(await seal(await this.key(this.epoch), pad(utf8(JSON.stringify(op))), opAad(env)));
+    env.c = b64url(await seal(await this.key(this.epoch), pad(utf8(json)), opAad(env)));
     env.sig = b64url(await sign(this.session.signer, opSigned(env)));
     await this.db.addOps(this.id, [env]);
     await this.ingest([env]);

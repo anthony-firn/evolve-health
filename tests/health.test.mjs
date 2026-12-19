@@ -97,6 +97,21 @@ test('C-CDA: sections, narrative references, negation, no-value results and no D
   assert.throws(() => parseXml('<a><b></a>'), /Mismatched/);
 });
 
+test('imported entries a profile would refuse are counted as skipped, not offered', async () => {
+  const entry = (resource) => ({ resource });
+  const bundle = { resourceType: 'Bundle', type: 'collection', entry: [
+    entry({ resourceType: 'Patient', name: [{ text: { class: 'x' } }], birthDate: '1980-02-02' }),
+    entry({ resourceType: 'AllergyIntolerance', code: { text: 'Peanuts' }, reaction: [{ severity: 'mild' }] }),
+    entry({ resourceType: 'AllergyIntolerance', code: { text: { class: 'x' } } }),
+    entry({ resourceType: 'AllergyIntolerance', code: { text: 'Dust' }, reaction: [{ severity: 'apocalyptic' }] }),
+    entry({ resourceType: 'Immunization', status: 'completed', vaccineCode: { text: 'Flu' }, occurrenceDateTime: '2021-04-01', protocolApplied: [{ doseNumberPositiveInt: 2 }] }),
+  ] };
+  const r = await importFile({ name: 'export.json', bytes: utf8(JSON.stringify(bundle)) });
+  assert.deepEqual(r.records.map(recordTitle).sort(), ['Flu', 'Peanuts']);
+  assert.deepEqual(r.skipped, { 'Entries with unexpected values': 2 });
+  assert.deepEqual(r.profile, { birthDate: '1980-02-02' });
+});
+
 /** A deflated ZIP of `[name, bytes]` pairs; `declared` overrides the size the directory states. */
 async function makeZip(list, declared) {
   const entry = async (name, data) => {

@@ -142,8 +142,9 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
 
 - `tests/core.test.mjs`: Argon2id against the RFC 9106 vector; unlock, tampering, padding, files; two
   devices converging through a real node; Emergency Kit sign-in; caregiver invite, approve, contribute,
-  role change, removal with key rotation; forged membership rejected; malformed or out-of-window operations
-  skipped; membership pinned against rollback; hosted shares; a node's 403 alone never removes a profile.
+  role change, removal with key rotation; forged membership rejected; malformed, wrongly typed or
+  out-of-window operations skipped; membership pinned against rollback; hosted shares; a node's 403 alone
+  never removes a profile.
 - `tests/crypto.test.mjs`: AES-256-GCM, X25519 key wrapping and Ed25519 reject a wrong key, a wrong context
   or any changed byte; padding buckets; the account key needs both the passphrase and the Secret Key.
 - `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS,

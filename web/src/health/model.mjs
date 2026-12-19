@@ -287,6 +287,67 @@ export const PROFILE_FIELDS = {
   ],
 };
 
+// ---- what a stored record may hold ----
+// Records come from every member's device, so each field is checked against what this app writes
+// before anything uses it. Unset fields may be null. Fields this version does not know may hold plain
+// values only, so later versions can add fields; kinds it does not know are refused.
+
+const TEXT = 10000, LONG_TEXT = 1000000, ITEMS = 100000;
+const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const text = (max) => (v) => typeof v === 'string' && v.length <= max;
+const num = (v) => typeof v === 'number' && Number.isFinite(v);
+const count = (v) => Number.isSafeInteger(v) && v >= 0;
+const bool = (v) => typeof v === 'boolean';
+const oneOf = (values) => (v) => values.includes(v);
+const either = (a, b) => (v) => a(v) || b(v);
+const listOf = (check) => (v) => Array.isArray(v) && v.length <= ITEMS && v.every(check);
+const plain = (v) => (typeof v === 'string' ? v.length <= LONG_TEXT : num(v) || bool(v));
+const firstBad = (fields, v) => Object.keys(v).find((k) => v[k] !== null && !(Object.hasOwn(fields, k) ? fields[k](v[k]) : plain(v[k])));
+const shape = (fields, required = []) => (v) => isObject(v) && required.every((k) => v[k] != null) && firstBad(fields, v) === undefined;
+
+const hash = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{43}$/.test(v); // 32 bytes, base64url
+const fileRef = shape({ k: hash, h: listOf(hash), size: count, type: text(TEXT), name: text(TEXT) }, ['k', 'h']);
+const textOrNumber = either(text(TEXT), num); // FHIR imports keep numbers as numbers
+const COMMON = {
+  sensitive: listOf(oneOf(Object.keys(SENSITIVE))),
+  source: shape({ type: text(TEXT), name: text(TEXT), at: text(TEXT), issuer: text(TEXT), issuedAt: text(TEXT), verified: bool }),
+  codes: listOf(shape({ system: text(TEXT), code: textOrNumber, display: text(TEXT) }, ['system', 'code'])),
+};
+const EXTRA = {
+  profile: { kind: oneOf(['person', 'pet']), bloodType: text(TEXT) }, // imports keep the lab's wording
+  result: { value: textOrNumber },
+  immunization: { dose: textOrNumber },
+  visit: {
+    recordings: listOf(shape({
+      file: fileRef, duration: num, type: text(TEXT), at: text(TEXT),
+      markers: listOf(shape({ t: num, type: text(TEXT), label: text(TEXT) })), consent: shape({ statement: text(TEXT), at: text(TEXT) }),
+    }, ['file'])),
+    transcript: listOf(shape({ t: num, text: text(LONG_TEXT), speaker: textOrNumber, rec: count }, ['text'])),
+  },
+  share: {
+    recipient: text(TEXT), preset: text(TEXT), presetLabel: text(TEXT), purpose: text(TEXT), createdAt: num, expiresAt: num, count, files: count,
+    kinds: (v) => isObject(v) && Object.keys(v).length <= ITEMS && Object.values(v).every(count), method: oneOf(['hosted', 'link', 'file', 'print']),
+    node: text(TEXT), nodeId: text(TEXT), link: text(TEXT), pin: text(TEXT), code: text(TEXT), shareId: text(TEXT), withdrawn: bool, withdrawnAt: num,
+  },
+};
+const fieldCheck = (f) => (f.type === 'number' ? num : f.type === 'file' ? fileRef : f.options ? oneOf(f.options.map((o) => o.value)) : text(f.type === 'textarea' ? LONG_TEXT : TEXT));
+function checks(fields, extra) {
+  const out = { ...COMMON };
+  for (const f of fields) out[f.k] = Object.hasOwn(out, f.k) ? either(out[f.k], fieldCheck(f)) : fieldCheck(f); // a field people and pets share takes either's values
+  return { ...out, ...extra };
+}
+const SHAPES = {
+  ...Object.fromEntries(Object.entries(KINDS).map(([kind, meta]) => [kind, checks(meta.fields, EXTRA[kind])])),
+  profile: checks([...PROFILE_FIELDS.person, ...PROFILE_FIELDS.pet], EXTRA.profile),
+  share: checks([], EXTRA.share),
+};
+
+/** The first field of a record, as stored (after JSON), that holds something this app does not write there; null if none. */
+export function badField(kind, data) {
+  if (!Object.hasOwn(SHAPES, kind)) return 'kind';
+  return isObject(data) ? firstBad(SHAPES[kind], data) ?? null : 'data';
+}
+
 // ---- display helpers ----
 
 export function cap(s) { return s ? String(s)[0].toUpperCase() + String(s).slice(1).replace(/-/g, ' ') : ''; }

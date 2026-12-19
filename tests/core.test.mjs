@@ -12,6 +12,7 @@ import { newMembership, signMembership, newEpochKey } from '../web/src/core/memb
 import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
 import { NodeError } from '../web/src/core/sync.mjs';
+import { parseTranscript } from '../web/src/health/transcript.mjs';
 import { createServer } from '../node/server.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
@@ -123,10 +124,84 @@ test('malformed operations are skipped one by one, and a vault that already hold
   assert.equal(reopened.list('allergy')[0].data.substance, 'Latex');
   assert.equal(reopened.rejected, bad.length);
   for (const rid of ['a', 'b', 'c', 'd', 'e', 'f']) assert.equal(reopened.get(rid), null);
-  // A well-formed record with an odd field type must not break the profile list either.
+  // A well-formed record with an odd field type is refused too, and the profile list still works.
   await vault.createProfile({ kind: 'pet', name: 'Rex' });
-  await reopened.put('profile', { name: 42 }, 'profile');
-  assert.deepEqual(vault.profiles().map((p) => p.name).sort(), ['42', 'Rex']);
+  await reopened.ingest([await rawOp(vault.session, reopened, opBytes({ rid: 'profile', kind: 'profile', data: { name: 42 }, hlc: reopened.clock.now() }))]);
+  assert.deepEqual(vault.profiles().map((p) => p.name).sort(), ['Gus', 'Rex']);
+  vault.lock();
+});
+
+test('record fields are checked per kind: wrong ones are skipped one by one, and the profile still opens', async () => {
+  const vault = await account('Ivy');
+  const acct = vault.session.acct;
+  const space = await vault.createProfile({ kind: 'person', name: 'Ivy' });
+  await space.put('allergy', { substance: 'Latex', severity: 'mild' }, 'latex');
+  const s = vault.session;
+  const op = (rid, kind, data) => rawOp(s, space, opBytes({ rid, kind, data, hlc: space.clock.now() }));
+  const bad = [
+    await op('a', 'allergy', { substance: { class: 'x', style: 'display:none' } }), // an object where text goes would set attributes
+    await op('b', 'condition', { name: 'x'.repeat(10001) }),
+    await rawOp(s, space, pad(utf8(`{"rid":"c","kind":"vital","data":{"type":"weight","value":1e999},"hlc":"${space.clock.now()}"}`))),
+    await op('d', 'allergy', { substance: 'Dust', severity: 'apocalyptic' }), // not one of the choices
+    await op('e', 'visit', { date: '2026-01-02', transcript: 'not a list' }),
+    await op('f', 'visit', { date: '2026-01-02', transcript: [{ t: 1, text: ['x'] }] }),
+    await op('g', 'condition', { name: 'Asthma', codes: [{ system: 7, code: '1' }] }),
+    await op('h', 'document', { title: 'Scan', file: { k: 'x', h: 'y' } }),
+    await op('i', 'condition', { name: 'Asthma', sensitive: ['mental', 'everything'] }),
+    await op('j', 'note', { title: 'Hi', later: { nested: true } }), // fields this version does not know hold plain values only
+    await op('k', 'constructor', { name: 'x' }), // kinds it does not know are refused
+    await op('l', 'share', { recipient: 'Dr. X', method: 'pigeon' }),
+    await op('latex', 'allergy', { substance: 'Latex', severity: ['mild'] }), // a bad edit leaves the last good version
+    await op('profile', 'profile', { kind: 'person', name: 42 }),
+  ];
+  const before = space.rejected;
+  await space.ingest(bad);
+  assert.equal(space.rejected, before + bad.length);
+  for (const rid of 'abcdefghijkl') assert.equal(space.get(rid), null, rid);
+  assert.equal(space.get('latex').data.severity, 'mild');
+  assert.equal(space.profile.name, 'Ivy');
+  await vault.db.addOps(space.id, bad);
+  vault.lock();
+  await vault.unlock(acct, 'Ivy correct horse battery staple');
+  const reopened = vault.profiles()[0].space;
+  assert.equal(reopened.rejected, bad.length);
+  assert.deepEqual(reopened.list().map((r) => [r.kind, r.data.name || r.data.substance]).sort(), [['allergy', 'Latex'], ['profile', 'Ivy']]);
+  // This device does not write such records either.
+  await assert.rejects(reopened.put('allergy', { substance: { class: 'x' } }), /"substance"/);
+  await assert.rejects(reopened.put('constructor', { name: 'x' }), /"kind"/);
+  vault.lock();
+});
+
+test('records as this app writes them pass the field check: forms, imports, recordings, transcripts, shares', async () => {
+  const vault = await account('Joy');
+  const space = await vault.createProfile({ kind: 'person', name: 'Joy', sex: 'intersex', bloodType: 'A Rh(D) positive' });
+  const pet = await vault.createProfile({ kind: 'pet', name: 'Rex', species: 'Dog', sex: 'other' }); // FHIR gender "other"
+  const file = await space.saveFile(utf8('hello'), { name: 'a.txt', type: 'text/plain' });
+  const transcript = [
+    ...parseTranscript('WEBVTT\n\n00:01.000 --> 00:02.000\n<v Dr. Lee>Take one a day.'),
+    ...parseTranscript('{"segments":[{"start":3,"text":"Hi","speaker":1},{"start":"soon","text":"Later"}]}'),
+    { t: null, text: 'From a FHIR import' },
+  ];
+  const records = [
+    ['vital', { type: 'blood-pressure', value: 120, value2: NaN, unit: 'mmHg', date: '2026-01-02' }], // C-CDA without a diastolic
+    ['result', {
+      test: 'A1c', value: 5.4, unit: '%', flag: 'normal', date: '2026-01-02', codes: [{ system: 'http://loinc.org', code: '4548-4', display: 'A1c' }],
+      source: { type: 'smart-health-card', name: 'card', at: '2026-01-02', issuer: 'https://issuer.example', issuedAt: null, verified: false },
+    }],
+    ['immunization', { vaccine: 'Flu', date: '2026-01-02', dose: 2, lot: 'A1' }],
+    ['document', { title: 'Scan', type: 'Lab report', file, sensitive: ['genetic'] }],
+    ['visit', {
+      date: '2026-01-02T10:00', type: 'Dentist', status: 'finished', transcript: transcript.map((x) => ({ ...x, rec: 0 })),
+      recordings: [{ file, duration: 12, type: 'audio/webm', markers: [{ t: 1.5, type: 'medication', label: 'Medicine' }], consent: { statement: 'Everyone agreed.', at: '2026-01-02T10:00:00.000Z' }, at: '2026-01-02T10:00:00.000Z' }],
+    }],
+    ['share', { recipient: '', preset: 'dentist', presetLabel: 'Dentist', purpose: '', createdAt: 1, expiresAt: 2, count: 3, files: 0, kinds: { allergy: 3 }, method: 'hosted', node: 'https://node.example', nodeId: 'abc', link: 'https://app.example/share/#x', pin: null, code: null, shareId: 'id', withdrawn: true, withdrawnAt: 3 }],
+    ['note', { title: 'A field from a later version', body: 'x', mood: 'fine' }],
+  ];
+  for (const [kind, data] of records) await space.put(kind, data);
+  assert.equal(space.rejected + pet.rejected, 0);
+  assert.equal(space.list().length, records.length + 1);
+  assert.equal(space.list('vital')[0].data.value2, null);
+  assert.equal(pet.profile.sex, 'other');
   vault.lock();
 });
 
