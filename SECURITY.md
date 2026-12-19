@@ -1,8 +1,8 @@
 # Security model
 
 Evolve Health keeps health records encrypted on people's own devices and lets them sync through storage
-nodes that never see readable data. This document says what that protects against, how, and where it
-stops. It has not had an independent audit.
+nodes that cannot read record content; nodes do see the metadata listed below. This document says what
+that protects against, how, and where it stops. It has not had an independent audit.
 
 ## Reporting a problem
 
