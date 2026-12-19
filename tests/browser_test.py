@@ -4,7 +4,8 @@ Rosa signs up, adds records and a node, invites Sam as a helper; Sam signs up fr
 they compare safety codes, Rosa approves; Sam records an appointment with a fake microphone;
 Rosa plays it (fetched encrypted from the node), removes Sam, signs in on a second device with
 her Emergency Kit, sends and withdraws a hosted pharmacy share, opens one with a PIN, and imports records;
-an entry this version cannot read is counted on the profile pages.
+a change this version cannot read is counted on the profile pages and marked on its entry, which asks
+before saving over it.
 
     pip install playwright && playwright install chromium
     python3 tests/browser_test.py [--shots DIR] [--fixtures DIR]
@@ -262,24 +263,34 @@ def main():
                 text = rosa.inner_text('.profile-main')
                 assert 'COVID-19 (Moderna)' in text and 'Hemoglobin' in text, text[:400]
 
-            # ---- an entry this version cannot read is counted on every profile page, not hidden silently ----
-            laptop.evaluate("""async () => {
+            # ---- a change this version cannot read is counted on every profile page and marked on its entry ----
+            sulfa = laptop.evaluate("""async () => {
               const { app } = await import('./src/ui/main.mjs');
               const { seal, sign, pad } = await import('./src/lib/crypto.mjs');
               const { b64url, utf8, randomId } = await import('./src/lib/bytes.mjs');
               const { space } = app.vault.profiles().find((p) => p.name === 'Rosa Rivera');
+              const { rid } = space.list('allergy').find((r) => r.data.substance === 'Sulfa drugs');
               const env = { v: 1, space: space.id, id: randomId(16), epoch: space.epoch, author: space.session.acct };
               const aad = `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}`;
-              const op = { rid: randomId(12), kind: 'allergy', data: { substance: { class: 'x' } }, del: false, hlc: space.clock.now() };
+              const op = { rid, kind: 'allergy', data: { substance: { class: 'x' } }, del: false, hlc: space.clock.now() };
               env.c = b64url(await seal(await space.key(space.epoch), pad(utf8(JSON.stringify(op))), aad));
               env.sig = b64url(await sign(space.session.signer, `${aad}|${env.c}`));
               await space.db.addOps(space.id, [env]);
               await space.ingest([env]);
+              return rid;
             }""")
             for page in ['/k/allergy', '/timeline', '']:
                 laptop.goto(profile_url + page)
                 expect(laptop.locator('.profile-main .unread')).to_contain_text('1 entry could not be read by this version')
             expect(laptop.locator('.emergency')).to_contain_text('Sulfa drugs')
+            # the entry shows its older copy, says so, and asks before saving over the newer change
+            laptop.goto(profile_url + '/r/' + sulfa)
+            expect(laptop.locator('.record .stale')).to_contain_text('newer change to this entry could not be read')
+            laptop.click('.record button:has-text("Edit")')
+            laptop.click('form.record-form button[type=submit]')
+            expect(laptop.locator('dialog')).to_contain_text('Save over a newer change?')
+            laptop.click('dialog button:has-text("Cancel")')
+            expect(laptop.locator('form.record-form')).to_be_visible()
 
             browser.close()
     finally:

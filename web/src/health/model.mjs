@@ -358,6 +358,8 @@ export function unfit(kind, data, k) {
 
 /** The notice a profile shows while some of its entries, or their latest changes, could not be read. */
 export const unreadNotice = (n) => (n ? `${n} ${n === 1 ? 'entry' : 'entries'} could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.` : null);
+/** What an entry's page says, and saving it asks about, while its latest change could not be read. */
+export const STALE_NOTICE = 'A newer change to this entry could not be read by this version of Evolve Health, so this is the older copy. Saving changes here replaces the newer change on every device.';
 
 // ---- display helpers ----
 

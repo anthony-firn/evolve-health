@@ -85,13 +85,15 @@ drops it.
   list where a view shows text, text over 1,000,000 characters, a number that is not finite, a list or
   attachment of the wrong shape, or a kind this version does not know is not used: the profile says how
   many entries it could not read, and where an older version of such an entry exists, the older one is
-  shown. Editing that older one saves over the change that could not be read. Records written by earlier
+  shown, its page says so, and saving it asks first, since that replaces the newer change on every device.
+  The count cannot be cleared, and entries with no older copy are not listed anywhere, so each unreadable
+  entry a member adds under a new id stays counted on every member's device. Records written by earlier
   versions open as before: numbers and true/false where text is expected are shown as text, choice fields
   take any text, and transcripts have no length limit of their own. One an earlier version wrote that
-  fails the check (an object from a malformed import file, such as a transcript whose speakers are objects,
-  or a paste or import of over 1,000,000 characters) is kept, not deleted, and counted the same way. The app does not save what it would not
-  read: it names the field and, for text, the limit; imports shorten text over the limit and leave out
-  values that are not text, and say so. Not checked: dates are any text; required fields can be missing;
+  fails the check (an object from a malformed import file, such as a transcript whose speakers are
+  objects, or a paste or import of over 1,000,000 characters) is kept, not deleted, and counted the same
+  way. The app does not save what it would not read: it names the field and, for text, the limit; imports
+  shorten text over the limit and leave out values that are not text, and say so. Not checked: dates are any text; required fields can be missing;
   fields the app does not know can hold any text, number or true/false; a member can still write wrong
   but well-formed content; and share packages are not checked when the viewer opens them, so a hand-made
   package can still put an object where text is shown (the Content Security Policy blocks scripts).

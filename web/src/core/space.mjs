@@ -157,8 +157,10 @@ export class Space {
   get(rid) { const r = this.records.get(rid); return r && !r.del ? r : null; }
   list(kind) { return [...this.records.values()].filter((r) => !r.del && (!kind || r.kind === kind)); }
   get profile() { return this.get('profile')?.data || {}; }
-  /** Records this version could not read, or whose latest change it could not read (the one before is shown). */
-  unreadCount() { let n = 0; for (const [rid, hlc] of this.unread) if (!(this.records.get(rid)?.hlc > hlc)) n++; return n; }
+  /** Whether the latest change to `rid` is one this version could not read (the one before is shown, if any). */
+  hasUnread(rid) { const hlc = this.unread.get(rid); return hlc !== undefined && !(this.records.get(rid)?.hlc > hlc); }
+  /** Records this version could not read, or whose latest change it could not read. */
+  unreadCount() { let n = 0; for (const rid of this.unread.keys()) if (this.hasUnread(rid)) n++; return n; }
 
   // ---- files: chunked, each chunk sealed with a per-file key and stored by its hash ----
 

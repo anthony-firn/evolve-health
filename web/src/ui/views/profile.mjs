@@ -3,7 +3,7 @@ import { h, icon, button, toast, confirmDialog, downloadBlob, inlineType } from 
 import { go } from '../main.mjs';
 import {
   KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, fmtDate, fmtSize, recordTitle, recordSub, recordDate,
-  isSensitive, isActive, timeline, searchRecords, cap, vitalText, unreadNotice,
+  isSensitive, isActive, timeline, searchRecords, cap, vitalText, unreadNotice, STALE_NOTICE,
 } from '../../health/model.mjs';
 import { ROLE_INFO } from '../../core/membership.mjs';
 import { avatar, profileLine } from './home.mjs';
@@ -237,6 +237,7 @@ async function recordDetail(appState, space, rid) {
             await space.remove(rid); toast('Deleted'); go(`#/p/${space.id}/k/${r.kind}`);
           }
         }, { kind: 'ghost', iconName: 'trash' })) : null),
+    space.hasUnread(rid) ? h('div.callout.warn.stale', icon('alert'), h('div', STALE_NOTICE)) : null,
     isSensitive(r) ? h('div.callout.private', icon('lock'), h('div', h('strong', 'Private: '), d.sensitive.map((s) => SENSITIVE[s] || s).join(', '), '. Never preselected when you share.')) : null,
     r.kind === 'visit' ? await visitDetail(appState, space, r) : null,
     h('dl.details', fields.filter((f) => r.kind !== 'visit' || !['summary', 'instructions', 'questions'].includes(f.k)).map((f) => [h('dt', f.labelFor ? f.labelFor(d) : f.label), h('dd', display(f))])),

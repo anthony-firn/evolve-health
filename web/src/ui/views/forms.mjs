@@ -1,7 +1,12 @@
 // Add and edit forms for records and profiles, generated from the field lists in health/model.mjs.
-import { h, icon, button, field, toast, pickFiles, readFileBytes } from '../dom.mjs';
+import { h, icon, button, field, toast, pickFiles, readFileBytes, confirmDialog } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
-import { KINDS, PROFILE_FIELDS, SENSITIVE, suggestSensitive, fmtSize } from '../../health/model.mjs';
+import { KINDS, PROFILE_FIELDS, SENSITIVE, suggestSensitive, fmtSize, STALE_NOTICE } from '../../health/model.mjs';
+
+/** Asks before saving over a newer change to `rid` that this version could not read; true to go ahead. */
+export async function saveOverOk(space, rid) {
+  return !space.hasUnread(rid) || confirmDialog('Save over a newer change?', STALE_NOTICE, { ok: 'Save anyway', danger: true });
+}
 
 function control(f, value, profileKind, onChange) {
   let el;
@@ -112,6 +117,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
         out.sensitive = [...sensitive];
         if (!out.sensitive.length) delete out.sensitive;
       }
+      if (existing && !(await saveOverOk(space, existing.rid))) return;
       const submit = form.querySelector('button[type=submit]');
       submit.disabled = true;
       try {
@@ -160,6 +166,7 @@ export async function profileForm(app, { kind: kindArg, space } = {}) {
       const out = { ...data, kind };
       for (const [k, { f, el }] of controls) { const v = readValue(f, el); if (v === '' || v === undefined) delete out[k]; else out[k] = v; }
       if (!out.name) { error.textContent = 'A name is required'; return; }
+      if (space && !(await saveOverOk(space, 'profile'))) return;
       try {
         let target = space;
         if (space) await space.put('profile', out, 'profile');

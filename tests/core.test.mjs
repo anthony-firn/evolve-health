@@ -162,6 +162,7 @@ test('a record with an object or list where text is shown, or a list of the wron
   await space.ingest(bad);
   for (const rid of 'abcdefghijklmno') assert.equal(space.get(rid), null, rid);
   assert.equal(space.get('latex').data.severity, 'mild');
+  assert.deepEqual([space.hasUnread('latex'), space.hasUnread('profile'), space.hasUnread('nope')], [true, true, false], 'an older copy shown is marked');
   assert.equal(space.profile.name, 'Ivy');
   assert.equal(space.unreadCount(), bad.length);
   assert.equal(unreadNotice(space.unreadCount()), '17 entries could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.');
@@ -174,6 +175,7 @@ test('a record with an object or list where text is shown, or a list of the wron
   assert.deepEqual(reopened.list().map((r) => [r.kind, r.data.name || r.data.substance]).sort(), [['allergy', 'Latex'], ['profile', 'Ivy']]);
   await reopened.put('allergy', { substance: 'Latex', severity: 'severe' }, 'latex'); // a newer change it can read: no longer counted
   assert.equal(reopened.unreadCount(), bad.length - 1);
+  assert.equal(reopened.hasUnread('latex'), false);
   // This device does not write what no device could read, and says which field and why.
   await assert.rejects(reopened.put('allergy', { substance: { class: 'x' } }), { message: 'Not saved: "Allergic to" holds a value this app cannot show.' });
   await assert.rejects(reopened.put('visit', { date: '2026-01-02T09:00', reason: 'x'.repeat(1000001) }), { message: 'Not saved: "Reason" is longer than 1,000,000 characters.' });

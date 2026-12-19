@@ -5,12 +5,14 @@ import { VISIT_TYPES, fmtDate } from '../../health/model.mjs';
 import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech } from '../recorder.mjs';
 import { parseTranscript, highlights, fmtClock, followUpDate } from '../../health/transcript.mjs';
 import { fromUtf8 } from '../../lib/bytes.mjs';
+import { saveOverOk } from './forms.mjs';
 
 const MARKS = [['medication', 'Medicine', 'pill'], ['instruction', 'Instruction', 'note'], ['followup', 'Follow-up', 'calendar'], ['question', 'Question', 'chat'], ['important', 'Important', 'flag']];
 const CONSENT = 'Everyone in the conversation agreed to be recorded.';
 
 /** Save a change to an appointment; a save that fails says why and changes nothing. */
 async function saveVisit(space, d, rid, done) {
+  if (!(await saveOverOk(space, rid))) return;
   try { await space.put('visit', d, rid); toast(done); } catch (err) { toast(err.message, 'error'); }
 }
 
@@ -101,6 +103,7 @@ export async function recorder(app, space, rid) {
       const name = `appointment-${new Date().toISOString().slice(0, 10)}.${audio.type.includes('mp4') ? 'm4a' : audio.type.includes('ogg') ? 'ogg' : 'webm'}`;
       const store = async () => {
         try {
+          if (existing && !(await saveOverOk(space, existing.rid))) throw new Error('You chose to keep the newer change to this appointment.');
           const file = await space.saveFile(audio.bytes, { name, type: audio.type });
           const recording = { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() };
           const base = existing ? structuredClone(space.get(existing.rid).data) : {
