@@ -1,8 +1,8 @@
 # Running an Evolve Health node
 
 A node stores encrypted copies of people's profiles so their devices and caregivers stay in sync, relays
-invite replies, and hosts shares until they expire. It never receives anything readable. One small
-program, no npm dependencies, Node.js 22 or Docker.
+invite replies, and hosts shares until they expire. It cannot read any of them; it does see the metadata
+listed in [SECURITY.md](../SECURITY.md). One small program, no npm dependencies, Node.js 22 or Docker.
 
 ## Quick start
 
@@ -18,7 +18,9 @@ node node/server.mjs --app web --data ./evolve-health-data
 ```
 
 `--app web` also serves the web app, so the same address is a complete, self-hosted Evolve Health.
-Leave it off to run only the node and use the app from evolvetech.dev or elsewhere.
+Leave it off to run only the node and use it from another copy of the app. Browser storage is isolated
+per origin, not per app, so for real records use a copy served from an origin no other app uses (see
+[SECURITY.md](../SECURITY.md)); the copy on evolvetech.dev shares its origin with the rest of that site.
 
 ## Reaching it from your phone and other people
 
@@ -43,7 +45,7 @@ itself (`--app web`) to avoid the prompt.
 |---|---|---|---|
 | `--port` | `EH_PORT` | 8787 | |
 | `--host` | `EH_HOST` | 127.0.0.1 | use 0.0.0.0 behind a reverse proxy or in Docker |
-| `--data` | `EH_DATA` | ./evolve-health-data | ciphertext only; back it up like any directory |
+| `--data` | `EH_DATA` | ./evolve-health-data | ciphertext and metadata (see SECURITY.md); back it up like any directory |
 | `--app` | `EH_APP` | (off) | folder of the web app to serve |
 | `--name` | `EH_NAME` | Evolve Health node | shown to people who add the node |
 | `--registration open\|code` | `EH_REGISTRATION` | open | `code` requires a code for new accounts |

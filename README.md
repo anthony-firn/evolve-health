@@ -5,12 +5,14 @@ test results, vaccines and documents in one place; give each doctor, dentist, ey
 or groomer exactly what they need; let caregivers help; and record appointments so you don't have to
 remember everything that was said.
 
-Everything is encrypted in the browser before it is stored or synced. There is no company server that
+Records are encrypted in the browser before they are stored or synced. There is no company server that
 holds your records: they live on your devices and, if you choose, on storage nodes that you or someone
-you trust runs. A node only ever holds ciphertext.
+you trust runs. A node holds them only in encrypted form, along with the metadata listed in
+[SECURITY.md](SECURITY.md).
 
 **Try it:** [evolvetech.dev/play/evolve-health](https://www.evolvetech.dev/play/evolve-health/) (choose
-*Explore with sample data* to look around without entering anything) |
+*Explore with sample data* to look around without entering anything; for real records,
+[run your own copy](#run-your-own) on an origin no other app uses) |
 [Project page](https://www.evolvetech.dev/projects/evolve-health/)
 
 <p>
@@ -51,11 +53,14 @@ not a medical device and gives no medical advice.
 
 People reasonably worry that health data can be used to price or judge them, for example by life,
 disability or long-term-care insurers, who are not covered by GINA's genetic-information protections.
-Evolve Health is designed so the system itself adds nothing anyone can buy, subpoena or mine:
+Evolve Health is designed so the system itself adds as little as possible for anyone to buy, subpoena or
+mine:
 
 - No company copy of your records, no analytics, no ads, no third-party scripts, no data sales.
 - No account tied to your identity: no email, phone or real name is required.
-- Storage nodes see only ciphertext padded to size buckets, plus the public keys they need to enforce access.
+- Storage nodes see ciphertext padded to size buckets and the public keys they need to enforce access, plus
+  metadata: which accounts belong to each profile, how much is stored and when it changes, and the network
+  address of whoever connects. The bundled node keeps no request log unless started with `--log`.
 - Records you mark private (mental health, reproductive and sexual health, substance use, genetic testing,
   HIV and STIs) are never preselected by any share preset. Records that clearly mention these topics are
   marked private automatically, and you can untick that.
