@@ -37,3 +37,12 @@ test('the service worker clears only its own old caches (Cache Storage is shared
   await activated;
   assert.deepEqual(deleted, ['evolve-health-v0']);
 });
+
+test('the 5-try PIN limit is described as a promise of the node, not of the link', async () => {
+  for (const file of ['web/src/ui/views/share.mjs', 'SECURITY.md', 'README.md']) {
+    const text = await readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+    const claims = text.split(/(?<=[.;|])\s/).filter((s) => /\b5 (wrong )?tries\b/.test(s));
+    assert.ok(claims.length, file);
+    for (const claim of claims) assert.match(claim, /node you trust/, `${file}: ${claim}`);
+  }
+});

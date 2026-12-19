@@ -115,7 +115,7 @@ export async function wizard(app, space, query) {
         })),
         h('div.form-grid',
           field({ label: 'Expires after', hint: 'After this the viewer refuses to open it; hosted copies are deleted from the node.' }, expires),
-          h('div.field', h('label.check', pin, ' Also require a 6-digit PIN'), h('p.hint', 'Tell them the PIN in person or by phone. A hosted link opens only with the PIN, and the node deletes the share after 5 wrong tries. A self-contained link or file carries the encrypted records, so there the PIN only slows down someone who has it: a computer can try every PIN in hours.'))),
+          h('div.field', h('label.check', pin, ' Also require a 6-digit PIN'), h('p.hint', 'Tell them the PIN in person or by phone. A node you trust to enforce it opens a hosted link only with the PIN and deletes the share after 5 wrong tries. A self-contained link or file carries the encrypted records, so there the PIN only slows down someone who has it: a computer can try every PIN in hours.'))),
         h('p.notice', icon('shield', { size: 16 }), ' Every share carries this notice: “', USE_NOTICE, '”'),
         error,
         h('div.actions', button('Back', () => { state.step = 'review'; draw(); }), button('Create share', async () => {

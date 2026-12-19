@@ -32,7 +32,7 @@ not a medical device and gives no medical advice.
 - **Share with a professional.** Pick *Dentist*, *Eye doctor*, *Pharmacy*, *Urgent care*, *Vet*,
   *Boarding*, *Groomer* and others; Evolve Health preselects what they usually need and you review every
   item. Send a revocable hosted link with an open count, a self-contained link, an encrypted file with a
-  share code, or a printout. An optional 6-digit PIN: a hosted link is deleted after 5 wrong tries; a
+  share code, or a printout. An optional 6-digit PIN: a node you trust to enforce it deletes a hosted link after 5 wrong tries; a
   self-contained link or file only slows guessing, so send its PIN another way and keep it short-lived. The
   recipient needs no account and can download the records as a FHIR R4 bundle for their own system.
 - **Caregivers and family.** Invite someone with their own vault as a *Viewer*, *Helper* (can add records
