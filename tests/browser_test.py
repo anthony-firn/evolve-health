@@ -3,7 +3,7 @@
 Rosa signs up, adds records and a node, invites Sam as a helper; Sam signs up from the invite,
 they compare safety codes, Rosa approves; Sam records an appointment with a fake microphone;
 Rosa plays it (fetched encrypted from the node), removes Sam, signs in on a second device with
-her Emergency Kit, sends and withdraws a hosted pharmacy share, and imports records.
+her Emergency Kit, sends and withdraws a hosted pharmacy share, opens one with a PIN, and imports records.
 
     pip install playwright && playwright install chromium
     python3 tests/browser_test.py [--shots DIR] [--fixtures DIR]
@@ -223,6 +223,29 @@ def main():
             rosa.wait_for_selector('text=Withdrawn')
             pharmacist.reload()
             pharmacist.wait_for_selector('text=can’t be opened')
+
+            # ---- the same share with a PIN: the node checks it and counts wrong tries ----
+            rosa.goto(profile_url + '/share')
+            rosa.click('.preset:has-text("Pharmacy")')
+            rosa.click('text=Next: review what to include')
+            rosa.click('text=Next: how to send')
+            rosa.check('label.check:has-text("6-digit PIN") input')
+            rosa.click('button:has-text("Create share")')
+            rosa.wait_for_selector('.share-done')
+            pin = rosa.inner_text('.share-done .code-big').strip()
+            rosa.click('button:has-text("Copy link")')
+            pin_link = copied(rosa)
+            assert '#n.' in pin_link and len(pin) == 6
+            caller = page_of(browser.new_context(), 'pharmacy-pin')
+            caller.goto(pin_link)
+            caller.wait_for_selector('text=Enter the PIN')
+            caller.fill('input[autocomplete=one-time-code]', '000000' if pin != '000000' else '111111')
+            caller.click('button:has-text("Open")')
+            caller.wait_for_selector('text=4 tries left')
+            caller.fill('input[autocomplete=one-time-code]', pin)
+            caller.click('button:has-text("Open")')
+            caller.wait_for_selector('.viewer', timeout=15000)
+            assert 'Sulfa drugs' in caller.inner_text('.viewer')
 
             # ---- imports ----
             if args.fixtures:
