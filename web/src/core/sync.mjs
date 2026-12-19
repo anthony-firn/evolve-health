@@ -54,8 +54,10 @@ export function normalizeNodeUrl(text) {
 export const nodeLabel = (url) => (url === BROWSER_NODE ? 'This browser only' : url === SAMPLE_NODE ? 'Sample relay' : url.replace(/^https?:\/\//, ''));
 
 // Nodes accept a signed change once, and signatures are deterministic: the same request signed twice in
-// one millisecond would be refused as a replay. So each request is stamped later than the one before,
-// unless the clock was set back by more than a second: then it follows the clock rather than run ahead.
+// one millisecond would be refused as a replay. So a request is stamped a millisecond after the one before
+// when the clock has not moved past it, but never more than a second ahead of the clock: once that far
+// ahead (the clock was set back more than a second, or about a thousand more requests were signed than
+// milliseconds went by) it takes the clock's time again, and a time already used can come round again.
 let lastSignedAt = 0;
 function requestTime() {
   const now = Date.now();
