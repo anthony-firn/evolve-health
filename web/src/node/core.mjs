@@ -129,7 +129,7 @@ export class StorageNode {
 
   async authenticate(ctx, { pub } = {}) {
     const auth = ctx.headers.authorization || '';
-    const m = /^EH1 acct=([A-Za-z0-9_-]{22}),t=(\d{10,16}),sig=([A-Za-z0-9_-]{80,90})$/.exec(auth);
+    const m = /^EH1 acct=([A-Za-z0-9_-]{22}),t=(\d{10,16}),sig=([A-Za-z0-9_-]{86})$/.exec(auth); // Ed25519: 64 bytes
     if (!m) throw new HttpError(401, 'Signed request required');
     const [, acct, t, sig] = m;
     // base64url leaves spare bits in the last character: only the canonical spelling is accepted, so the

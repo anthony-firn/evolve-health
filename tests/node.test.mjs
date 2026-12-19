@@ -243,6 +243,18 @@ test('per-key locks hold however many keys a node has used: quota counters and P
   assert.equal(n.locks.size, 0);
 });
 
+test('a malformed signature is refused as unauthenticated, not as a node error', async () => {
+  let logged = 0;
+  const { n, request } = await direct({ onError: () => { logged++; } });
+  const req = await request('DELETE', `/v1/shares/${randomId(16)}`);
+  const sig = /sig=([A-Za-z0-9_-]+)/.exec(req.headers.authorization)[1];
+  for (const bad of [sig.slice(0, 85), sig.slice(0, 84), `${sig}A`]) {
+    const res = await n.handle({ ...req, headers: { authorization: req.headers.authorization.replace(sig, bad) } });
+    assert.equal(res.status, 401, `${bad.length} characters`);
+  }
+  assert.equal(logged, 0);
+});
+
 /** Send the headers of a request with a body that never arrives; resolves with the status, or 'waiting'. */
 function partialRequest(url, method, path, headers) {
   return new Promise((resolve, reject) => {
