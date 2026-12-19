@@ -1,7 +1,87 @@
 Evolve Health
 Copyright 2026 Anthony Firn
 
-crates/argon2-wasm depends on the RustCrypto `argon2` crate (MIT OR Apache-2.0).
+web/src/lib/argon2.wasm is compiled from crates/argon2-wasm. It is built from the RustCrypto
+`argon2` crate and the crates it depends on (versions as locked in crates/argon2-wasm/Cargo.lock)
+and from the Rust standard library, including its WebAssembly memory allocator, dlmalloc:
+
+  argon2 0.5.3           MIT OR Apache-2.0
+  base64ct 1.8.3         Apache-2.0 OR MIT
+  blake2 0.10.6          MIT OR Apache-2.0
+  block-buffer 0.10.4    MIT OR Apache-2.0
+  crypto-common 0.1.7    MIT OR Apache-2.0
+  digest 0.10.7          MIT OR Apache-2.0
+  generic-array 0.14.7   MIT
+  password-hash 0.5.0    MIT OR Apache-2.0
+  rand_core 0.6.4        MIT OR Apache-2.0
+  subtle 2.6.1           BSD-3-Clause
+  typenum 1.20.1         MIT OR Apache-2.0
+  Rust standard library  MIT OR Apache-2.0
+  dlmalloc               MIT OR Apache-2.0
+
+Where a crate is offered under MIT OR Apache-2.0, it is used here under the MIT License.
+
+MIT License, for every crate above except subtle:
+
+  argon2                 Copyright (c) 2021-2024 The RustCrypto Project Developers
+  base64ct               Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
+                         Copyright (c) 2021-2025 The RustCrypto Project Developers
+  blake2                 Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
+                         Copyright (c) 2017 Artyom Pavlov
+  block-buffer           Copyright (c) 2018-2019 The RustCrypto Project Developers
+  crypto-common          Copyright (c) 2021 RustCrypto Developers
+  digest                 Copyright (c) 2017 Artyom Pavlov
+  generic-array          Copyright (c) 2015 Bartlomiej Kaminski
+  password-hash          Copyright (c) 2020-2023 RustCrypto Developers
+  rand_core              Copyright 2018 Developers of the Rand project
+                         Copyright (c) 2014 The Rust Project Developers
+  typenum                Copyright (c) 2014 Paho Lurie-Gregg
+  Rust standard library  Copyright The Rust Project Developers (see https://thanks.rust-lang.org)
+  dlmalloc               Copyright (c) 2014 Alex Crichton
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  and associated documentation files (the "Software"), to deal in the Software without
+  restriction, including without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or
+  substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+  BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+BSD 3-Clause License, for subtle:
+
+  Copyright (c) 2016-2017 Isis Agora Lovecruft, Henry de Valence. All rights reserved.
+  Copyright (c) 2016-2024 Isis Agora Lovecruft. All rights reserved.
+
+  Redistribution and use in source and binary forms, with or without modification, are permitted
+  provided that the following conditions are met:
+
+  1. Redistributions of source code must retain the above copyright notice, this list of
+  conditions and the following disclaimer.
+
+  2. Redistributions in binary form must reproduce the above copyright notice, this list of
+  conditions and the following disclaimer in the documentation and/or other materials provided
+  with the distribution.
+
+  3. Neither the name of the copyright holder nor the names of its contributors may be used to
+  endorse or promote products derived from this software without specific prior written
+  permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+  IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+  FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
+  CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+  SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+  THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+  OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
 
 web/src/lib/qr.mjs is derived from Project Nayuki's QR Code generator library, TypeScript/JavaScript
 version (https://github.com/nayuki/QR-Code-generator, release 1.8.0 or earlier), used under the MIT

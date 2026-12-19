@@ -47,10 +47,24 @@ test('the 5-try PIN limit is described as a promise of the node, not of the link
   }
 });
 
-test('the served app carries an exact copy of NOTICE, which holds the MIT notice for the QR encoder', async () => {
+test('the served app carries an exact copy of NOTICE, which holds the notices for the QR encoder and the Argon2 module', async () => {
   const read = (file) => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
   const notice = await read('NOTICE');
   assert.equal(await read('web/NOTICE.txt'), notice);
   assert.match(notice, /Copyright \(c\) Project Nayuki/);
   assert.match(notice, /Permission is hereby granted/);
+  // Every locked crate is named with its version, except the module itself, the x86-only
+  // cpufeatures and libc, and version_check, which runs at build time only.
+  const skip = ['evolve-health-argon2', 'cpufeatures', 'libc', 'version_check'];
+  const crates = [...(await read('crates/argon2-wasm/Cargo.lock')).matchAll(/name = "([^"]+)"\nversion = "([^"]+)"/g)]
+    .filter(([, name]) => !skip.includes(name)).map(([, name, version]) => `${name} ${version}`);
+  assert.equal(crates.length, 11);
+  for (const file of ['NOTICE', 'web/NOTICE.txt']) {
+    const text = await read(file);
+    for (const crate of crates) assert.ok(text.includes(crate), `${file}: ${crate}`);
+    assert.match(text, /Copyright \(c\) 2021-2024 The RustCrypto Project Developers/, file);
+    assert.match(text, /used here under the MIT License/, file);
+    assert.match(text, /Copyright \(c\) 2016-2024 Isis Agora Lovecruft\. All rights reserved\./, file);
+    assert.match(text, /Redistribution and use in source and binary forms/, file);
+  }
 });
