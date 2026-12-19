@@ -45,7 +45,10 @@ not a medical device and gives no medical advice.
   runs only when the browser reports that it can do it on the device (Chrome's on-device Web Speech);
   Evolve Health cannot verify what a browser does internally. Otherwise import a transcript from your
   phone's recorder (.txt, .vtt, .srt, Whisper .json). Sentences about medicines, follow-ups, tests and
-  warning signs are highlighted by word matching, each linked to its moment in the recording.
+  warning signs are highlighted by word matching, each linked to its moment in the recording, and so are
+  some symptoms from public warning-sign lists (CDC, NHS, AAP) when someone describes them in English.
+  Word matching misses things, can't always tell whose symptom it is or when it happened, and does not
+  judge how serious anything is.
 - **Import what you already have.** Patient-portal downloads (C-CDA XML and MyChart-style ZIPs), SMART
   Health Cards (vaccine QR cards, with optional issuer-signature checking), FHIR R4 JSON/NDJSON, PDFs and photos.
 - **Export everything** as FHIR R4, or as an encrypted backup file.

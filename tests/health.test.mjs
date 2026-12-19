@@ -5,7 +5,7 @@ import { importFile, dedupe } from '../web/src/health/import.mjs';
 import { decodeCard, verifyCard, deflateRaw, inflateRaw } from '../web/src/health/shc.mjs';
 import { readZip } from '../web/src/health/zip.mjs';
 import { parseXml } from '../web/src/health/xml.mjs';
-import { parseTranscript, highlights, followUpDate, transcriptText, fmtClock } from '../web/src/health/transcript.mjs';
+import { parseTranscript, highlights, followUpDate, transcriptText, fmtClock, HIGHLIGHT_LIMIT } from '../web/src/health/transcript.mjs';
 import { PRESETS, presetById, proposal } from '../web/src/health/presets.mjs';
 import { SENSITIVE, suggestSensitive, recordTitle, recordDate, readRecord } from '../web/src/health/model.mjs';
 import { fromResources, toBundle } from '../web/src/health/fhir.mjs';
@@ -263,6 +263,78 @@ test('transcripts: VTT, SRT, Whisper JSON and plain text; highlights and follow-
   assert.equal(highlights(parseTranscript('If the swelling gets worse, go to the ER.'))[0].type, 'warning');
   assert.equal(followUpDate('see you in 2 weeks', new Date('2026-01-01T12:00:00Z')), '2026-01-15');
   assert.equal(followUpDate('nothing here'), '');
+});
+
+test('highlights: a person describing a listed symptom in their own words, never ordinary talk', () => {
+  const kind = (text) => highlights([{ t: 0, text }]).map((x) => x.label)[0] || null;
+  // The probe that showed patient words were missed: each sentence with the label it should get.
+  const probe = [
+    ['I have a headache again, and my feet look puffy.', 'Mentioned symptom'],
+    ['My vision has been blurry since yesterday.', 'Mentioned symptom'],
+    ['The baby has had a fever of 101 since this morning.', 'Mentioned symptom'],
+    ["She hasn't had a wet diaper since last night.", 'Mentioned symptom'],
+    ["Call us right away if the headache doesn't go away or you see spots.", 'Warning sign'],
+    ['Take 81 mg of aspirin every night.', 'Medicine'],
+  ];
+  // At least one for each pattern in transcript.mjs, so that removing any of them fails here.
+  const symptoms = [
+    "I've been getting headaches every afternoon.", 'Everything went blurry when I stood up, and I keep seeing spots.',
+    'Her hands and face are really swollen.', 'I get really lightheaded in the shower.', 'I fainted at work on Friday.',
+    "He's breathing really fast and grunting.", 'I cannot breathe when I lie flat.', 'I can not catch my breath.',
+    'He stopped breathing for a few seconds in his sleep.', 'I had chest pain on the way here.', 'My heart keeps racing at night.',
+    "She's been throwing up since breakfast.", "I can't keep anything down.", 'My belly hurts on the right side.',
+    'There is a sharp pain just under my ribs.', "I've been leaking fluid since this morning.", 'I soaked through my pads twice last night.',
+    'My water broke an hour ago.', "I've had overwhelming tiredness since the birth.", 'My son has been running a temperature since Sunday.',
+    'The baby seems really floppy today.', 'He went limp in my arms.', 'She is very hard to wake this morning.', 'He will not wake up properly.',
+    'His lips went grey for a moment.', 'She was turning blue when she coughed.', 'She has a rash that does not fade when I press a glass on it.',
+    'My daughter had a convulsion with her fever.', 'He had a fit in the car.', "The baby has a high-pitched cry I haven't heard before.",
+    "He won't stop crying.", 'The soft spot on her head looks sunken.', "I can't feel the baby kicking like before.",
+    "I haven't felt any kicks today.", 'There has been no movement from the baby since breakfast.', "My newborn isn't feeding and seems sleepy.",
+    'Her diapers have been dry all day.', "He hasn't peed since lunch.", 'She has not had a wet nappy today.',
+    // Spellings: other apostrophes, none at all, and words in full.
+    'She hasn\u2019t had a wet diaper today.', 'She hasn\u02BCt had a wet diaper today.', 'She hasn\uFF07t had a wet diaper today.',
+    'She hasn`t had a wet diaper today.', 'She hasn\u00B4t had a wet diaper today.', 'Ive got a pounding headache thats not shifting.',
+  ];
+  // Ordinary talk, denials, things that have passed, "if" sentences, questions and other people stay plain.
+  const ordinary = [
+    'Thanks so much, have a great weekend.', 'I brought the forms from the other office.', 'We moved here from Ohio last year.',
+    'No headaches since I switched pillows.', "I haven't had a fever this week.", 'My headache went away after lunch.',
+    'The swelling in my ankles is gone now.', 'My feet are not swollen.', 'I have been free of headaches.',
+    'I have been vomiting less and less, nearly back to normal.', 'If I get a fever, should I call you?',
+    'Is it normal to get headaches in the third trimester?', 'Has the baby had a fever?', 'The headache medicine is in the cabinet.',
+    'My vision is fine with my new glasses.', 'The baby is moving a lot, especially at night.', "She's feeding every three hours.",
+    "He's had plenty of wet diapers.", 'Our dog has floppy ears.', 'Her skin is so soft.', 'He loves his blue blanket.',
+    'She was crying because she dropped her ice cream.', "I'm a little tired from the drive.", 'My mom gets migraines.',
+    "I've been troubled by the noise upstairs.", 'My coworker fainted at lunch.', "My friend's baby had a fever last week.",
+    'My boss had a fever so the meeting was cancelled.', 'He walks with a limp since his football injury.', 'She had a fit about her shoes.',
+    'He keeps throwing up his hands when I ask about chores.', "I won't wake up early tomorrow.", 'I have a question about the bleeding risk with this medicine.',
+  ];
+  const cases = [...probe, ...symptoms.map((t) => [t, 'Mentioned symptom']), ...ordinary.map((t) => [t, null])];
+  assert.deepEqual(cases.map(([t]) => [t, kind(t)]).filter(([, got], i) => got !== cases[i][1]), []);
+  // The text shown is the text as written, whatever was read for matching.
+  assert.equal(highlights([{ t: 0, text: 'She hasn\u02BCt had a wet diaper today.' }])[0].text, 'She hasn\u02BCt had a wet diaper today.');
+});
+
+test('highlights: the first rule that matches labels the sentence, in a fixed order', () => {
+  // Each sentence matches its own rule and some later ones, never an earlier one.
+  const order = [
+    ["My headache doesn't get better with rest.", 'Warning sign'], // also a symptom
+    ['She has had a fever since Tuesday, so I gave her 5 ml of ibuprofen.', 'Mentioned symptom'], // also medicine and a finding
+    ['Take 10 mg and come back in two weeks.', 'Medicine'], // also a follow-up
+    ['Come back in a week for an x-ray.', 'Follow-up'], // also a test
+    ['The x-ray shows a small fracture.', 'Test or referral'], // also a finding
+    ['You have a sprain, so rest it.', 'Finding'], // also an instruction
+    ['Make sure you drink plenty of water.', 'Instruction'],
+  ];
+  assert.deepEqual(order.map(([t]) => highlights([{ t: 0, text: t }])[0]?.label), order.map(([, label]) => label));
+});
+
+test('highlights stop at HIGHLIGHT_LIMIT; asking for one more tells the page there are more', () => {
+  const many = Array.from({ length: 100 }, (_, i) => ({ t: i, text: 'I have a fever.' }));
+  assert.equal(HIGHLIGHT_LIMIT, 40);
+  assert.equal(highlights(many).length, HIGHLIGHT_LIMIT);
+  assert.equal(highlights(many, HIGHLIGHT_LIMIT + 1).length, HIGHLIGHT_LIMIT + 1);
+  assert.equal(highlights(many.slice(0, HIGHLIGHT_LIMIT), HIGHLIGHT_LIMIT + 1).length, HIGHLIGHT_LIMIT);
 });
 
 test('presets never preselect private records; sensitivity is suggested from wording', () => {

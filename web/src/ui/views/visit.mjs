@@ -3,7 +3,7 @@ import { fill, h, icon, button, field, toast, clear, confirmDialog, modal, pickF
 import { app as appState, go } from '../main.mjs';
 import { VISIT_TYPES, fmtDate } from '../../health/model.mjs';
 import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech } from '../recorder.mjs';
-import { parseTranscript, highlights, fmtClock, followUpDate } from '../../health/transcript.mjs';
+import { parseTranscript, highlights, fmtClock, followUpDate, HIGHLIGHT_LIMIT } from '../../health/transcript.mjs';
 import { fromUtf8 } from '../../lib/bytes.mjs';
 import { saveOverOk } from './forms.mjs';
 
@@ -185,7 +185,8 @@ export async function visitDetail(app, space, r) {
 
   const segments = d.transcript || [];
   const marks = (d.recordings || []).flatMap((rec, i) => (rec.markers || []).map((m) => ({ ...m, rec: i })));
-  const found = highlights(segments);
+  const upTo = highlights(segments, HIGHLIGHT_LIMIT + 1); // one more, to know whether there are more
+  const found = upTo.slice(0, HIGHLIGHT_LIMIT);
   if (segments.length || canWrite) {
     blocks.push(h('section.panel.transcript',
       h('div.list-head', h('h2', icon('note'), ' Transcript'), canWrite ? button(segments.length ? 'Replace' : 'Add a transcript', () => addTranscript(space, r), { small: true, iconName: 'upload' }) : null),
@@ -194,11 +195,12 @@ export async function visitDetail(app, space, r) {
   }
   if (found.length || marks.length) {
     blocks.push(h('section.panel.highlights', h('h2', icon('flag'), ' Worth a second look'),
-      h('p.hint', 'Sentences that mention medicines, follow-ups, tests, warning signs or instructions, found by simple word matching. Always check against the recording.'),
+      h('p.hint', "Found by simple word matching, in English: sentences that mention medicines, follow-ups, tests, warning signs or instructions, and some symptoms someone describes. It misses things, can't always tell whose symptom it is or when it happened, and does not judge how serious anything is. Always check against the recording."),
       h('ul.list', found.map((x) => h('li.highlight', { class: x.type },
         h('span.badge', x.label),
         h('span.row-main', x.t !== null && x.t !== undefined && players.length ? h('button.link.t', { type: 'button', onClick: () => seek(x.t, x.rec || 0) }, fmtClock(x.t)) : null, ' ', x.text),
-        canWrite ? h('div.row', highlightActions(space, r, x)) : null)))));
+        canWrite ? h('div.row', highlightActions(space, r, x)) : null))),
+      upTo.length > found.length ? h('p.hint', `Showing the first ${HIGHLIGHT_LIMIT}.`) : null));
   }
   return h('div.stack', blocks);
 }
