@@ -12,8 +12,8 @@ import { newMembership, signMembership, newEpochKey } from '../web/src/core/memb
 import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
 import { NodeError } from '../web/src/core/sync.mjs';
-import { parseTranscript } from '../web/src/health/transcript.mjs';
-import { fromResources } from '../web/src/health/fhir.mjs';
+import { parseTranscript, highlights, transcriptText } from '../web/src/health/transcript.mjs';
+import { fromResources, toBundle } from '../web/src/health/fhir.mjs';
 import { recordTitle, unreadNotice } from '../web/src/health/model.mjs';
 import { createServer } from '../node/server.mjs';
 
@@ -156,16 +156,15 @@ test('a record with an object or list where text is shown, or a list of the wron
     await op('profile', 'profile', { kind: 'person', name: { class: 'x' } }),
     await op('l', 'visit', { date: '2026-01-02', transcript: [{ t: 1, text: null }] }), // a transcript line needs its text
     await op('m', 'visit', { date: '2026-01-02', transcript: [{ t: 1 }] }),
-    await op('n', 'visit', { date: '2026-01-02', transcript: [{ t: 1, text: 'Take 5 mg daily.', speaker: { toString: 1 } }] }), // a speaker is text
-    await op('o', 'visit', { date: '2026-01-02', transcript: [{ t: 0, text: 'Hi', speaker: { id: 1, name: 'A' } }] }),
+    await op('n', 'visit', { date: '2026-01-02', transcript: [{ t: 1, text: { toString: 1 } }] }),
   ];
   await space.ingest(bad);
-  for (const rid of 'abcdefghijklmno') assert.equal(space.get(rid), null, rid);
+  for (const rid of 'abcdefghijklmn') assert.equal(space.get(rid), null, rid);
   assert.equal(space.get('latex').data.severity, 'mild');
   assert.deepEqual([space.hasUnread('latex'), space.hasUnread('profile'), space.hasUnread('nope')], [true, true, false], 'an older copy shown is marked');
   assert.equal(space.profile.name, 'Ivy');
   assert.equal(space.unreadCount(), bad.length);
-  assert.equal(unreadNotice(space.unreadCount()), '17 entries could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.');
+  assert.equal(unreadNotice(space.unreadCount()), '16 entries could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.');
   assert.equal(unreadNotice(0), null);
   await vault.db.addOps(space.id, bad);
   vault.lock();
@@ -211,6 +210,10 @@ test('records an earlier version wrote open after an update: imports, pastes, tr
     await old('warf', 'medication', { name: 'Warfarin', dose: '2.5 mg', status: 'stopped', end: '2026-02-01', reason: 'Stopped after bleed. '.repeat(600) }),
     await old('talk', 'visit', { date: '2026-01-05T09:00', transcript: segments.map((x) => ({ ...x, rec: 0 })) }),
     await old('day', 'visit', { date: '2026-01-06T09:00', transcript: parseTranscript('word '.repeat(240000)).map((x) => ({ ...x, rec: 0 })) }), // one line over 1,000,000 characters
+    await old('diar', 'visit', { // the earlier transcript reader kept a JSON file's speakers as they were, objects too
+      date: '2026-03-01T09:00', type: 'Specialist', status: 'finished', summary: 'Warfarin stopped.', instructions: 'Come back in 2 weeks.',
+      transcript: [{ t: 0, text: 'Stop the warfarin today.', speaker: { id: 1, label: 'Dr. Lee' } }, { t: 4, text: 'Call us right away if you see bleeding.', speaker: { id: 1, label: 'Dr. Lee' } }],
+    }),
   );
   await vault.db.addOps(space.id, ops);
   vault.lock();
@@ -219,12 +222,17 @@ test('records an earlier version wrote open after an update: imports, pastes, tr
   assert.equal(portal.records.length, 10);
   assert.equal(opened.rejected, 0);
   assert.equal(opened.unreadCount(), 0);
-  assert.equal(opened.list().length, 1 + portal.records.length + 4);
+  assert.equal(opened.list().length, 1 + portal.records.length + 5);
   const warf = opened.get('warf').data;
   assert.deepEqual([warf.status, warf.dose, warf.reason.length], ['stopped', '2.5 mg', 12600]);
   assert.equal(opened.get('pasted').data.reason.length, 12400);
   assert.deepEqual(opened.get('talk').data.transcript.map((x) => x.speaker), ['Dr. Lee', '2']);
   assert.ok(opened.get('day').data.transcript[0].text.length > 1000000);
+  const diar = opened.get('diar').data; // the line is kept, the speaker dropped
+  assert.deepEqual([diar.summary, diar.transcript.map((x) => [x.speaker, x.text])], ['Warfarin stopped.', [[null, 'Stop the warfarin today.'], [null, 'Call us right away if you see bleeding.']]]);
+  assert.deepEqual(highlights(diar.transcript).map((x) => x.type), ['warning']);
+  assert.equal(transcriptText(diar.transcript), '[0:00] Stop the warfarin today.\n[0:04] Call us right away if you see bleeding.');
+  assert.ok(toBundle({ profile: { name: 'Ann' }, kind: 'person', records: [opened.get('diar')], files: new Map([['diar#transcript', { text: transcriptText(diar.transcript) }]]) }).entry.length > 2);
   // Numbers where text is shown come out as text, so titles sort and search like any other.
   const lot = opened.list('immunization')[0].data.lot;
   assert.equal(lot, '448812');

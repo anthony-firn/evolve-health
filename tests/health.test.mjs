@@ -160,15 +160,18 @@ test('what the importers and the transcript reader produce can be read as stored
   assert.deepEqual(unread, []);
 });
 
-test('a transcript line needs its text and a speaker is text; what is read as stored can be shown, shared and exported', () => {
+test('a transcript line needs its text, and a speaker that is not text is dropped; what is read as stored can be shown, shared and exported', () => {
   const visit = (transcript) => readRecord('visit', JSON.parse(JSON.stringify({ date: '2026-01-01T09:00', transcript })));
-  for (const line of [{ t: 1, text: null }, { t: 1 }, { t: 1, text: 'Take 5 mg daily.', speaker: { toString: 1 } }, { text: 'Hi', speaker: { id: 1, name: 'A' } }, { text: 'Hi', speaker: ['A'] }, { text: { a: 1 } }]) {
+  for (const line of [{ t: 1, text: null }, { t: 1 }, { t: 1, text: { a: 1 } }, { text: ['x'] }]) {
     assert.equal(visit([line]).bad, 'transcript', JSON.stringify(line));
   }
-  const { data, bad } = visit([{ t: 'abc', rec: 'constructor', text: 'Take 5 mg daily.', speaker: 7 }, { t: null, text: 12, speaker: null }, { t: 3, text: '' }, { text: 'Come back in two weeks.' }]);
+  const { data, bad } = visit([
+    { t: 'abc', rec: 'constructor', text: 'Take 5 mg daily.', speaker: 7 }, { t: null, text: 12, speaker: null }, { t: 3, text: '' },
+    { t: 4, text: 'Call us right away if you see bleeding.', speaker: { toString: 1 } }, { text: 'Hi', speaker: ['A'] }, { text: 'Come back in two weeks.', speaker: { id: 1, name: 'A' } },
+  ]);
   assert.equal(bad, null);
-  assert.deepEqual(data.transcript.map((s) => [s.speaker, s.text]), [['7', 'Take 5 mg daily.'], [null, '12'], [undefined, ''], [undefined, 'Come back in two weeks.']]);
-  assert.deepEqual(highlights(data.transcript).map((x) => x.type), ['medication', 'followup']);
+  assert.deepEqual(data.transcript.map((s) => [s.speaker, s.text]), [['7', 'Take 5 mg daily.'], [null, '12'], [undefined, ''], [null, 'Call us right away if you see bleeding.'], [null, 'Hi'], [null, 'Come back in two weeks.']]);
+  assert.deepEqual(highlights(data.transcript).map((x) => x.type), ['medication', 'warning', 'followup']);
   const text = transcriptText(data.transcript); // shares and exports
   assert.match(text, /7: Take 5 mg daily\./);
   for (const s of data.transcript) fmtClock(s.t); // the visit page shows each line's time

@@ -89,14 +89,15 @@ drops it.
   The count cannot be cleared, and entries with no older copy are not listed anywhere, so each unreadable
   entry a member adds under a new id stays counted on every member's device. Records written by earlier
   versions open as before: numbers and true/false where text is expected are shown as text, choice fields
-  take any text, and transcripts have no length limit of their own. One an earlier version wrote that
-  fails the check (an object from a malformed import file, such as a transcript whose speakers are
-  objects, or a paste or import of over 1,000,000 characters) is kept, not deleted, and counted the same
-  way. The app does not save what it would not read: it names the field and, for text, the limit; imports
-  shorten text over the limit and leave out values that are not text, and say so. Not checked: dates are any text; required fields can be missing;
-  fields the app does not know can hold any text, number or true/false; a member can still write wrong
-  but well-formed content; and share packages are not checked when the viewer opens them, so a hand-made
-  package can still put an object where text is shown (the Content Security Policy blocks scripts).
+  take any text, transcripts have no length limit of their own, and a transcript speaker that is not text
+  is left out, the line kept. One an earlier version wrote that fails the check (an object from a
+  malformed import file, or a paste or import of over 1,000,000 characters) is kept, not deleted, and
+  counted the same way. The app does not save what it would not read: it names the field and, for text,
+  the limit; imports shorten text over the limit and leave out values that are not text, and say so. Not
+  checked: dates are any text; required fields can be missing; fields the app does not know can hold any
+  text, number or true/false; a member can still write wrong but well-formed content; and share packages
+  are not checked when the viewer opens them, so a hand-made package can still put an object where text is
+  shown (the Content Security Policy blocks scripts).
 - Signed requests do not name the node they are for: within the 5 minutes a signature is valid, a node can
   replay a member's request to another node that holds the same account, for example to list its inbox or
   delete a share there (metadata and availability, not record content). Each node accepts a signed change

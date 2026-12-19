@@ -322,7 +322,10 @@ const EXTRA = {
   immunization: { dose: plain },
   visit: {
     recordings: listOf(shape({ file: fileRef, duration: plain, markers: listOf(shape({ t: plain })), consent: shape({}) }, { required: ['file'] })),
-    transcript: listOf(shape({ t: plain, rec: plain, speaker: text(), text: text(Infinity) }, { required: ['text'] })),
+    transcript: listOf(shape({
+      t: plain, rec: plain, text: text(Infinity),
+      speaker: (v) => (typeof v === 'object' ? null : text()(v)), // earlier versions stored a JSON file's speaker as it was: an object is dropped, the line kept
+    }, { required: ['text'] })),
   },
   share: { createdAt: plain, expiresAt: plain, withdrawnAt: plain, count: plain, files: plain, withdrawn: plain, kinds: shape({}, { rest: plain }) },
 };
