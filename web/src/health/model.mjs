@@ -304,7 +304,6 @@ const scalar = (v) => (typeof v === 'number' ? Number.isFinite(v) : typeof v ===
 const text = (max = TEXT_LIMIT) => (v) => (typeof v === 'string' ? (v.length <= max ? v : BAD) : scalar(v) ? String(v) : BAD);
 /** A plain value kept as it is: number fields, times, counts. */
 const plain = (v) => (typeof v === 'string' ? (v.length <= TEXT_LIMIT ? v : BAD) : scalar(v) ? v : BAD);
-const anything = (v) => v;
 const oneOf = (values) => (v) => (values.includes(v) ? v : BAD);
 const listOf = (item) => (v) => { if (!Array.isArray(v)) return BAD; const out = v.map(item); return out.includes(BAD) ? BAD : out; };
 /** An object with `fields` checked as given and other fields as `rest`; null stays null. Fields are copied as own properties. */
@@ -323,7 +322,7 @@ const EXTRA = {
   immunization: { dose: plain },
   visit: {
     recordings: listOf(shape({ file: fileRef, duration: plain, markers: listOf(shape({ t: plain })), consent: shape({}) }, { required: ['file'] })),
-    transcript: listOf(shape({ t: plain, rec: plain, speaker: anything, text: text(Infinity) })), // speakers are shown as text whatever they hold
+    transcript: listOf(shape({ t: plain, rec: plain, speaker: text(), text: text(Infinity) }, { required: ['text'] })),
   },
   share: { createdAt: plain, expiresAt: plain, withdrawnAt: plain, count: plain, files: plain, withdrawn: plain, kinds: shape({}, { rest: plain }) },
 };

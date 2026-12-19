@@ -88,8 +88,8 @@ drops it.
   shown. Editing that older one saves over the change that could not be read. Records written by earlier
   versions open as before: numbers and true/false where text is expected are shown as text, choice fields
   take any text, and transcripts have no length limit of their own. One an earlier version wrote that
-  fails the check (an object from a malformed import file, or a paste or import of over 1,000,000
-  characters) is kept, not deleted, and counted the same way. The app does not save what it would not
+  fails the check (an object from a malformed import file, such as a transcript whose speakers are objects,
+  or a paste or import of over 1,000,000 characters) is kept, not deleted, and counted the same way. The app does not save what it would not
   read: it names the field and, for text, the limit; imports shorten text over the limit and leave out
   values that are not text, and say so. Not checked: dates are any text; required fields can be missing;
   fields the app does not know can hold any text, number or true/false; a member can still write wrong

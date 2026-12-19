@@ -154,13 +154,17 @@ test('a record with an object or list where text is shown, or a list of the wron
     await op('k', 'constructor', { name: 'x' }), // nor kinds it does not know
     await op('latex', 'allergy', { substance: 'Latex', severity: ['severe'] }), // a newer change it cannot read: the older one stays, counted
     await op('profile', 'profile', { kind: 'person', name: { class: 'x' } }),
+    await op('l', 'visit', { date: '2026-01-02', transcript: [{ t: 1, text: null }] }), // a transcript line needs its text
+    await op('m', 'visit', { date: '2026-01-02', transcript: [{ t: 1 }] }),
+    await op('n', 'visit', { date: '2026-01-02', transcript: [{ t: 1, text: 'Take 5 mg daily.', speaker: { toString: 1 } }] }), // a speaker is text
+    await op('o', 'visit', { date: '2026-01-02', transcript: [{ t: 0, text: 'Hi', speaker: { id: 1, name: 'A' } }] }),
   ];
   await space.ingest(bad);
-  for (const rid of 'abcdefghijk') assert.equal(space.get(rid), null, rid);
+  for (const rid of 'abcdefghijklmno') assert.equal(space.get(rid), null, rid);
   assert.equal(space.get('latex').data.severity, 'mild');
   assert.equal(space.profile.name, 'Ivy');
   assert.equal(space.unreadCount(), bad.length);
-  assert.equal(unreadNotice(space.unreadCount()), '13 entries could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.');
+  assert.equal(unreadNotice(space.unreadCount()), '17 entries could not be read by this version of Evolve Health. Where an older copy exists, it is shown instead. Updating the app may help.');
   assert.equal(unreadNotice(0), null);
   await vault.db.addOps(space.id, bad);
   vault.lock();
@@ -196,7 +200,7 @@ test('records an earlier version wrote open after an update: imports, pastes, tr
     { resourceType: 'Coverage', status: 'active', payor: [{ display: 'Plan' }], subscriberId: 123456789 },
     { resourceType: 'Condition', code: { text: 4444 }, onsetDateTime: '2001-05' }, // a title that came in as a number
   ], { type: 'fhir', name: 'portal.json', at: '2026-12-19' });
-  const segments = parseTranscript(JSON.stringify({ segments: [{ start: 0, text: 'Hi', speaker: { id: 1, name: 'A' } }, { start: 2, text: 'Take 5 mg', speaker: 2 }] }));
+  const segments = parseTranscript(JSON.stringify({ segments: [{ start: 0, text: 'Hi', speaker: 'Dr. Lee' }, { start: 2, text: 'Take 5 mg', speaker: 2 }] }));
   const ops = [];
   for (const r of portal.records) ops.push(await old(randomId(12), r.kind, r.data));
   ops.push(
@@ -217,7 +221,7 @@ test('records an earlier version wrote open after an update: imports, pastes, tr
   const warf = opened.get('warf').data;
   assert.deepEqual([warf.status, warf.dose, warf.reason.length], ['stopped', '2.5 mg', 12600]);
   assert.equal(opened.get('pasted').data.reason.length, 12400);
-  assert.deepEqual(opened.get('talk').data.transcript.map((x) => x.speaker), [{ id: 1, name: 'A' }, 2]);
+  assert.deepEqual(opened.get('talk').data.transcript.map((x) => x.speaker), ['Dr. Lee', '2']);
   assert.ok(opened.get('day').data.transcript[0].text.length > 1000000);
   // Numbers where text is shown come out as text, so titles sort and search like any other.
   const lot = opened.list('immunization')[0].data.lot;

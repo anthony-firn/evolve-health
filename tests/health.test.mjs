@@ -5,10 +5,10 @@ import { importFile, dedupe } from '../web/src/health/import.mjs';
 import { decodeCard, verifyCard, deflateRaw, inflateRaw } from '../web/src/health/shc.mjs';
 import { readZip } from '../web/src/health/zip.mjs';
 import { parseXml } from '../web/src/health/xml.mjs';
-import { parseTranscript, highlights, followUpDate } from '../web/src/health/transcript.mjs';
+import { parseTranscript, highlights, followUpDate, transcriptText, fmtClock } from '../web/src/health/transcript.mjs';
 import { PRESETS, presetById, proposal } from '../web/src/health/presets.mjs';
 import { SENSITIVE, suggestSensitive, recordTitle, recordDate, readRecord } from '../web/src/health/model.mjs';
-import { fromResources } from '../web/src/health/fhir.mjs';
+import { fromResources, toBundle } from '../web/src/health/fhir.mjs';
 import { fromCcda } from '../web/src/health/ccda.mjs';
 import { sealShare, openShare, shareUrl, parseShareUrl, shareCode, parseShareCode, cleanRecord, PinRequired } from '../web/src/share/package.mjs';
 import { b64url, utf8, concat } from '../web/src/lib/bytes.mjs';
@@ -158,6 +158,24 @@ test('what the importers and the transcript reader produce can be read as stored
     Array.from({ length: 120000 }, (_, i) => `line ${i}`).join('\n'),
   ]) check('transcript', 'visit', { date: '2026-01-01T09:00', transcript: parseTranscript(text).map((x) => ({ ...x, rec: 0 })) });
   assert.deepEqual(unread, []);
+});
+
+test('a transcript line needs its text and a speaker is text; what is read as stored can be shown, shared and exported', () => {
+  const visit = (transcript) => readRecord('visit', JSON.parse(JSON.stringify({ date: '2026-01-01T09:00', transcript })));
+  for (const line of [{ t: 1, text: null }, { t: 1 }, { t: 1, text: 'Take 5 mg daily.', speaker: { toString: 1 } }, { text: 'Hi', speaker: { id: 1, name: 'A' } }, { text: 'Hi', speaker: ['A'] }, { text: { a: 1 } }]) {
+    assert.equal(visit([line]).bad, 'transcript', JSON.stringify(line));
+  }
+  const { data, bad } = visit([{ t: 'abc', rec: 'constructor', text: 'Take 5 mg daily.', speaker: 7 }, { t: null, text: 12, speaker: null }, { t: 3, text: '' }, { text: 'Come back in two weeks.' }]);
+  assert.equal(bad, null);
+  assert.deepEqual(data.transcript.map((s) => [s.speaker, s.text]), [['7', 'Take 5 mg daily.'], [null, '12'], [undefined, ''], [undefined, 'Come back in two weeks.']]);
+  assert.deepEqual(highlights(data.transcript).map((x) => x.type), ['medication', 'followup']);
+  const text = transcriptText(data.transcript); // shares and exports
+  assert.match(text, /7: Take 5 mg daily\./);
+  for (const s of data.transcript) fmtClock(s.t); // the visit page shows each line's time
+  const bundle = toBundle({ profile: { name: 'A' }, kind: 'person', records: [{ rid: 'r', kind: 'visit', data }], files: new Map([['r#transcript', { text }]]) });
+  assert.ok(bundle.entry.some((e) => e.resource.resourceType === 'DocumentReference'));
+  // What the transcript reader writes keeps a speaker only when it is text or a number.
+  assert.deepEqual(parseTranscript(JSON.stringify({ segments: [{ start: 0, text: 'Hi', speaker: { id: 1 } }, { start: 1, text: 'Yo', speaker: 'B' }] })).map((s) => s.speaker), [undefined, 'B']);
 });
 
 /** A deflated ZIP of `[name, bytes]` pairs; `declared` overrides the size the directory states. */

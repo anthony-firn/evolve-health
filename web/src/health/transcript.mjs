@@ -16,7 +16,7 @@ export function parseTranscript(text) {
     try {
       const j = JSON.parse(t);
       const segs = j.segments || j.results || (Array.isArray(j) ? j : null);
-      if (segs) return segs.map((s) => ({ t: Number(s.start ?? s.t ?? s.offset ?? 0), text: String(s.text ?? s.transcript ?? '').trim(), speaker: s.speaker || undefined })).filter((s) => s.text);
+      if (segs) return segs.map((s) => ({ t: Number(s.start ?? s.t ?? s.offset ?? 0), text: String(s.text ?? s.transcript ?? '').trim(), speaker: typeof s.speaker === 'object' ? undefined : s.speaker || undefined })).filter((s) => s.text);
       if (j.text) return [{ t: 0, text: String(j.text).trim() }];
     } catch { /* fall through to plain text */ }
   }

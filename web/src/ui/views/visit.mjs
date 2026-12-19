@@ -143,10 +143,10 @@ export async function visitDetail(app, space, r) {
   const players = [];
   let current = null;
   const seek = async (t, idx = 0) => {
-    const p = players[idx] || players[0];
+    const p = players[Number.isInteger(idx) ? idx : 0] || players[0]; // times and recording numbers are as stored
     if (!p) return;
     await p.load();
-    p.audio.currentTime = t;
+    p.audio.currentTime = Number.isFinite(Number(t)) ? Number(t) : 0;
     p.audio.play().catch(() => {});
     current = p;
   };
