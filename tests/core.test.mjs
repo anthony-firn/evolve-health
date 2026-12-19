@@ -8,7 +8,9 @@ import { hex, utf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mj
 import { aesKey, seal, sign, pad } from '../web/src/lib/crypto.mjs';
 import { Vault } from '../web/src/core/vault.mjs';
 import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount } from '../web/src/core/account.mjs';
-import { newMembership } from '../web/src/core/membership.mjs';
+import { newMembership, signMembership, newEpochKey } from '../web/src/core/membership.mjs';
+import { Space, Clock } from '../web/src/core/space.mjs';
+import { MemoryDB } from '../web/src/core/db.mjs';
 import { createServer } from '../node/server.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
@@ -241,6 +243,59 @@ test('keyrings from before membership pinning upgrade on the next unlock', async
   await vault.unlock(acct, pass);
   assert.equal(vault.space(space.id), null);
   vault.lock();
+});
+
+const at = (ms) => `${ms.toString(36).padStart(9, '0')}.0000.zz`;
+
+test('viewers and removed members cannot add records dated after their write access ended', async () => {
+  const [owner, viewer, gone] = await Promise.all([1, 2, 3].map(async () => (await createAccount({ passphrase: 'p', kdf: FAST })).session));
+  const id = randomId(16), keys = { 1: newEpochKey(), 2: newEpochKey() };
+  const removedAt = Date.now() - 60000;
+  let doc = await newMembership(owner, id, 'person', []);
+  doc.members.push({ acct: viewer.acct, role: 'viewer', signPub: viewer.signPub, boxPub: viewer.boxPub, since: 1 });
+  doc.former = [{ acct: gone.acct, signPub: gone.signPub, removed: removedAt }];
+  doc.version = 2; doc.epoch = 2;
+  doc = await signMembership(owner, doc);
+  const space = new Space({ id, db: new MemoryDB(), session: owner, clock: new Clock('d'), membership: doc, keys });
+  const op = (who, rid, ms, epoch) => rawOp(who, { id, rawKeys: keys }, opBytes({ rid, kind: 'note', data: { title: rid }, hlc: at(ms) }), { epoch, key: epoch });
+  await space.ingest([
+    await op(viewer, 'viewer-now', Date.now() + 1000, 2),
+    await op(gone, 'removed-now', Date.now(), 1),
+    await op(gone, 'removed-before', removedAt - 1000, 1),
+    await op(viewer, 'viewer-before', doc.updatedAt - 1000, 2),
+  ]);
+  assert.equal(space.get('viewer-now'), null);
+  assert.equal(space.get('removed-now'), null);
+  assert.ok(space.get('removed-before'), 'history from before the removal stays');
+  assert.ok(space.get('viewer-before'), 'older documents: a viewer keeps what was written before the last membership change');
+});
+
+test('a demoted, then removed, helper keeps their history but cannot add to it', async () => {
+  const rue = await account('Rue');
+  await rue.addNode(url);
+  const profile = await rue.createProfile({ kind: 'person', name: 'Rue' });
+  await sync(rue);
+  const { code } = await rue.createInvite(profile, { role: 'contributor', label: 'Sid' });
+  const sid = await account('Sid');
+  await sid.acceptInvite(code);
+  await sync(rue);
+  await rue.approveRequest(rue.requests()[0].id);
+  await sync(rue); await sync(sid); await sync(sid);
+  const shared = sid.space(profile.id);
+  await shared.put('note', { title: 'written as a helper' }, 'helper-note');
+  await sync(sid); await sync(rue);
+  const keys = { ...shared.rawKeys };
+  const forge = async (rid) => rawOp(sid.session, { id: profile.id, rawKeys: keys }, opBytes({ rid, kind: 'note', data: { title: rid }, hlc: at(Date.now() + 1000) }));
+  await rue.changeRole(profile, sid.session.acct, 'viewer');
+  await profile.ingest([await forge('as-viewer')]);
+  assert.equal(profile.get('as-viewer'), null);
+  await rue.removeMember(profile, sid.session.acct);
+  await profile.ingest([await forge('after-removal')]);
+  assert.equal(profile.get('after-removal'), null);
+  rue.lock();
+  await rue.unlock(profile.session.acct, 'Rue correct horse battery staple');
+  assert.equal(rue.space(profile.id).get('helper-note').data.title, 'written as a helper');
+  rue.lock(); sid.lock();
 });
 
 test('caregiver access: invite, approve, contribute, remove with key rotation', async () => {

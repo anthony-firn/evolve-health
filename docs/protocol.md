@@ -44,8 +44,8 @@ Operations dated more than 10 minutes ahead of the reader's clock are held back 
 
 ```
 { v: 1, space, kind, owner, version, epoch, nodes,
-  members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, since }],
-  former:  [{ acct, signPub, removed }],
+  members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, since, writeUntil? }],
+  former:  [{ acct, signPub, removed, writeUntil? }],
   grants:  { acct: box(member.boxPub, { space, keys: { epoch: key } }, "grant|space|acct") },
   certs:   { managerAcct: Ed25519(owner, "EHmgr1|space|acct|signPub") },
   meta:    AES-GCM(key[epoch], { names }, "meta|space"),
@@ -56,6 +56,13 @@ Accepted after a previous version when: same space and owner, higher version, ep
 the owner or a certified manager of the previous version, managers did not change managers or
 certificates, and every member's id matches its key. A first-seen document must be signed by the owner
 or by a manager holding an owner certificate (version 1 always by the owner).
+
+Clients accept an operation from a helper or above at any time, and from a viewer or former member only
+if its clock reading (milliseconds) is no later than their `writeUntil`: the changer's clock reading when
+someone was demoted to viewer or removed, 0 for people added as viewers. Entries without it fall back to the
+document's `updatedAt` for viewers and `removed` for former members; the next change made by a current
+client writes the viewer fallback down so it does not move. Nodes cannot read clock readings and do not
+apply this rule.
 
 `box(pub, m, ctx)`: ephemeral X25519 → shared secret → HKDF-SHA-256(salt = epk ‖ pub,
 info = "evolve-health/v1/box|" + ctx) → AES-GCM(m, aad = ctx); sent as `{ e: epk, c }`.

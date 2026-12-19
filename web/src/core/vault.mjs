@@ -468,6 +468,8 @@ export class Vault {
   async updateMembership(space, change) {
     const next = await change(structuredClone(space.membership));
     next.version = space.membership.version + 1;
+    // Viewers listed before write windows existed keep the window they had: up to the last change.
+    for (const m of next.members) if (m.role === 'viewer' && m.writeUntil === undefined) m.writeUntil = space.membership.updatedAt || 0;
     const signed = await signMembership(this.session, next);
     const problem = await checkMembership(signed, space.membership);
     if (problem) throw new Error(`That change is not allowed (${problem})`);
@@ -580,6 +582,8 @@ export class Vault {
     const space = req && this.spaces.get(req.space);
     if (!space) throw new Error('That request is no longer valid');
     const member = { acct: req.acct, role: req.role, signPub: req.signPub, boxPub: req.boxPub, since: Date.now() };
+    const before = space.membership.former?.find((m) => m.acct === req.acct);
+    if (member.role === 'viewer') member.writeUntil = before ? before.writeUntil ?? before.removed : 0;
     const names = (await openMeta(space.membership, space.rawKeys)).names || {};
     await this.updateMembership(space, async (doc) => {
       doc.members = [...doc.members.filter((m) => m.acct !== member.acct), member];
@@ -599,6 +603,8 @@ export class Vault {
     await this.updateMembership(space, async (doc) => {
       const m = doc.members.find((x) => x.acct === acct);
       if (!m || m.role === 'owner') throw new Error('That person’s access cannot be changed');
+      if (role !== 'viewer') delete m.writeUntil;
+      else if (m.role !== 'viewer') m.writeUntil = this.clock.time(); // what they wrote until now stays valid
       m.role = role;
       const certs = { ...doc.certs };
       if (role === 'manager') certs[acct] = await certifyManager(this.session, doc, m); else delete certs[acct];
@@ -616,7 +622,8 @@ export class Vault {
       const m = doc.members.find((x) => x.acct === acct);
       if (!m || m.role === 'owner') throw new Error('The owner cannot be removed');
       doc.members = doc.members.filter((x) => x.acct !== acct);
-      doc.former = [...(doc.former || []), { acct: m.acct, signPub: m.signPub, removed: Date.now() }];
+      const writeUntil = m.role === 'viewer' ? m.writeUntil ?? doc.updatedAt : this.clock.time();
+      doc.former = [...(doc.former || []), { acct: m.acct, signPub: m.signPub, removed: Date.now(), writeUntil }];
       const certs = { ...doc.certs }; delete certs[acct]; doc.certs = certs;
       doc.epoch += 1;
       keys[doc.epoch] = newEpochKey();

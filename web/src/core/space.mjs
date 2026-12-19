@@ -18,6 +18,8 @@ export class Clock {
     if (ms > this.last) { this.last = ms; this.counter = 0; } else if (this.counter < COUNTER_MAX) this.counter++; else { this.last++; this.counter = 0; }
     return `${this.last.toString(36).padStart(9, '0')}.${this.counter.toString(36).padStart(4, '0')}.${this.device}`;
   }
+  /** Milliseconds no earlier than any reading this clock made or observed. */
+  time() { return Math.max(Date.now(), this.last); }
   observe(hlc) {
     const [ms36, c36] = hlc.split('.');
     const ms = parseInt(ms36, 36), c = parseInt(c36, 36);
@@ -75,9 +77,17 @@ export class Space {
   canWrite() { return (ROLES[this.role] || 0) >= ROLES.contributor; }
   canManage() { return (ROLES[this.role] || 0) >= ROLES.manager; }
 
-  authorKey(acct) {
-    const m = this.membership.members.find((x) => x.acct === acct) || this.membership.former?.find((x) => x.acct === acct);
-    return m?.signPub || null;
+  /**
+   * An author's key and the latest clock reading they may have written at: helpers and above any time,
+   * viewers and removed members only before their write access ended (`writeUntil`; documents from
+   * before that field fall back to the document's last change for viewers and the removal for others).
+   */
+  writer(acct) {
+    const doc = this.membership;
+    const m = doc.members.find((x) => x.acct === acct);
+    if (m) return { pub: m.signPub, until: (ROLES[m.role] || 0) >= ROLES.contributor ? Infinity : m.writeUntil ?? doc.updatedAt ?? 0 };
+    const gone = (doc.former || []).filter((x) => x.acct === acct).sort((a, b) => b.removed - a.removed)[0];
+    return gone ? { pub: gone.signPub, until: gone.writeUntil ?? gone.removed ?? 0 } : null;
   }
 
   onChange(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -92,11 +102,11 @@ export class Space {
   async read(env) {
     if (!wellFormed(env)) return null;
     try {
-      const pub = this.authorKey(env.author);
+      const author = this.writer(env.author);
       const key = await this.key(env.epoch);
-      if (!pub || !key || !await verify(pub, env.sig, opSigned(env))) return null;
+      if (!author || !key || !await verify(author.pub, env.sig, opSigned(env))) return null;
       const op = JSON.parse(fromUtf8(unpad(await open(key, fromB64url(env.c), opAad(env)))));
-      return validOp(op) && hlcTime(op.hlc) <= Date.now() + MAX_AHEAD_MS ? op : null;
+      return validOp(op) && hlcTime(op.hlc) <= Math.min(author.until, Date.now() + MAX_AHEAD_MS) ? op : null;
     } catch {
       return null;
     }
