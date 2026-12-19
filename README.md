@@ -155,7 +155,8 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
   (negation, narrative references, no DTD expansion), ZIP and decompression limits, share packages and PINs, transcripts, and no
   share preset preselecting a record marked private.
-- `tests/fhir.test.mjs`: R4 required elements, references, time zones and an export-import round trip.
+- `tests/fhir.test.mjs`: R4 required elements, references, time zones, dates that are not dates left out
+  and counted, and an export-import round trip.
 - `tests/qr.test.mjs`: the QR encoder matches the `qrcode` package module for module.
 - `tests/browser_test.py`: the whole flow in Chrome against a node, including recording with a fake microphone.
 

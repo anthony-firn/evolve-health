@@ -149,8 +149,10 @@ function show(pkg) {
       else map.set(k, { bytes: fromB64url(f.data), type: f.type, name: f.name });
     }
     for (const r of pkg.records) if (r.kind === 'visit' && r.data.transcript?.length) map.set(`${r.rid}#transcript`, { text: r.data.transcript.map((s) => s.text).join('\n') });
-    const bundle = toBundle({ profile: p, kind, records: pkg.records, files: map, share: { id: pkg.id, recipient: pkg.recipient?.name || pkg.recipient?.type, purpose: pkg.purpose } });
+    const skipped = {};
+    const bundle = toBundle({ profile: p, kind, records: pkg.records, files: map, share: { id: pkg.id, recipient: pkg.recipient?.name || pkg.recipient?.type, purpose: pkg.purpose }, skipped });
     downloadBlob(new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/fhir+json' }), `${(p.name || 'patient').replace(/[^\w-]+/g, '-').toLowerCase()}-fhir.json`);
+    if (Object.keys(skipped).length) toast(`Downloaded. Left out: ${Object.entries(skipped).map(([k, v]) => `${k} (${v})`).join(', ')}`);
   };
 
   fill(root, h('article.viewer',

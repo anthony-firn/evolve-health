@@ -73,6 +73,22 @@ test('appointment times keep their local time through export and import', () => 
   assert.equal(back.records[0].data.followUp, '2026-06-01');
 });
 
+test('a visit, document or note date that is not a date is left out of the export and counted', () => {
+  const skipped = {};
+  const records = [
+    { rid: 'v', kind: 'visit', data: { date: 'next Tuesday after lunch', type: 'Dentist', summary: 'Cavity' } },
+    { rid: 'd', kind: 'document', data: { title: 'Scan', date: 'unknown' } },
+    { rid: 'n', kind: 'note', data: { title: 'Hi', body: 'x', date: '2026-13-99' } },
+    { rid: 'ok', kind: 'note', data: { title: 'Dated', body: 'y', date: '2026-01-02' } },
+  ];
+  const b = toBundle({ profile: { name: 'X' }, kind: 'person', records, files: new Map(), skipped });
+  const of = (type) => b.entry.map((e) => e.resource).filter((r) => r.resourceType === type);
+  assert.equal(of('Encounter')[0].period, undefined);
+  assert.deepEqual(of('DocumentReference').filter((r) => r.description !== 'Notes from Dentist').map((r) => [r.description, r.date]), [['Scan', undefined], ['Hi', undefined], ['Dated', '2026-01-02T12:00:00Z']]);
+  assert.deepEqual(skipped, { 'Dates that could not be read as dates': 3 });
+  assert.doesNotThrow(() => toBundle({ profile: { name: 'X' }, kind: 'person', records, files: new Map() }));
+});
+
 test('pets use the patient-animal extension', () => {
   const pet = bundles().find((b) => b.p.kind === 'pet').bundle;
   const patient = pet.entry[0].resource;

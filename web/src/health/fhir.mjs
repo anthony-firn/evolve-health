@@ -21,7 +21,12 @@ const uuid = () => `urn:uuid:${crypto.randomUUID()}`;
 const cc = (text, codes) => (codes?.length ? { coding: codes, text } : { text });
 const notes = (d) => (d.notes ? [{ text: d.notes }] : undefined);
 const num = (v) => { const n = Number(String(v ?? '').replace(/[^\d.+-]/g, '')); return v === '' || v === undefined || Number.isNaN(n) ? undefined : n; };
-const instant = (date) => (date ? (date.length === 10 ? `${date}T12:00:00Z` : new Date(date).toISOString()) : undefined);
+/** An R4 instant for a record's date, or undefined when it has none or it is not a date (dates are any text). */
+const instant = (date) => {
+  const at = date ? new Date(date.length === 10 ? `${date}T12:00:00Z` : date) : null;
+  if (!at || Number.isNaN(at.getTime())) return undefined;
+  return date.length === 10 ? `${date}T12:00:00Z` : at.toISOString();
+};
 const pad2 = (n) => String(n).padStart(2, '0');
 /** A local "YYYY-MM-DDTHH:MM" as an R4 dateTime with this device's UTC offset (no silent shift to UTC). */
 function localDateTime(value) {
@@ -70,9 +75,16 @@ function visitText(d, transcript) {
  * @param {Array} o.records [{rid, kind, data}]
  * @param {Map<string, {bytes: Uint8Array, type: string, name: string}>} [o.files] by record id
  * @param {object} [o.share] {id, recipient, purpose, notice}
+ * @param {object} [o.skipped] counts what was left out, by reason
  */
-export function toBundle({ profile, kind, records, files = new Map(), share = null }) {
+export function toBundle({ profile, kind, records, files = new Map(), share = null, skipped = {} }) {
   const entries = [];
+  /** A record's date as an instant; one that is not a date is left out and counted. */
+  const dated = (date) => {
+    const at = instant(date);
+    if (date && !at) skipped['Dates that could not be read as dates'] = (skipped['Dates that could not be read as dates'] || 0) + 1;
+    return at;
+  };
   const patientUrl = uuid();
   const subject = { reference: patientUrl };
   const add = (resource) => { const fullUrl = uuid(); entries.push({ fullUrl, resource }); return fullUrl; };
@@ -182,11 +194,12 @@ export function toBundle({ profile, kind, records, files = new Map(), share = nu
         break;
       }
       case 'visit': {
+        const at = dated(d.date);
         const enc = add(compact({
           resourceType: 'Encounter', meta: m, subject,
           status: { planned: 'planned', cancelled: 'cancelled' }[d.status] || 'finished',
           class: { system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: d.type === 'Telehealth' ? 'VR' : 'AMB', display: d.type === 'Telehealth' ? 'virtual' : 'ambulatory' },
-          type: d.type ? [{ text: d.type }] : undefined, period: d.date ? { start: dateTime(d.date) } : undefined,
+          type: d.type ? [{ text: d.type }] : undefined, period: at ? { start: dateTime(d.date) } : undefined,
           reasonCode: d.reason ? [{ text: d.reason }] : undefined,
           participant: d.provider ? [{ individual: { display: d.provider } }] : undefined,
         }));
@@ -194,7 +207,7 @@ export function toBundle({ profile, kind, records, files = new Map(), share = nu
         if (text) {
           add({
             resourceType: 'DocumentReference', meta: m, status: 'current', subject,
-            type: { text: 'Patient-recorded visit notes' }, date: instant(d.date) || new Date().toISOString(),
+            type: { text: 'Patient-recorded visit notes' }, date: at || new Date().toISOString(),
             description: `Notes from ${d.type || 'appointment'}${d.provider ? ` with ${d.provider}` : ''}`,
             content: [{ attachment: textAttachment('Visit notes', text) }], context: { encounter: [{ reference: enc }] },
           });
@@ -203,7 +216,7 @@ export function toBundle({ profile, kind, records, files = new Map(), share = nu
         if (audio) {
           add({
             resourceType: 'DocumentReference', meta: m, status: 'current', subject, type: { text: 'Patient recording of an appointment' },
-            date: instant(d.date) || new Date().toISOString(), description: 'Audio recorded by the patient with everyone’s consent',
+            date: at || new Date().toISOString(), description: 'Audio recorded by the patient with everyone’s consent',
             content: [{ attachment: { contentType: audio.type, title: audio.name, data: base64(audio.bytes), size: audio.bytes.length } }],
             context: { encounter: [{ reference: enc }] },
           });
@@ -233,7 +246,7 @@ export function toBundle({ profile, kind, records, files = new Map(), share = nu
         const file = files.get(r.rid);
         add(compact({
           resourceType: 'DocumentReference', meta: m, status: 'current', subject, type: { text: d.type || 'Document' },
-          date: instant(d.date), description: d.title, author: d.provider ? [{ display: d.provider }] : undefined,
+          date: dated(d.date), description: d.title, author: d.provider ? [{ display: d.provider }] : undefined,
           content: [{ attachment: compact({ contentType: file?.type || d.file?.type || 'application/octet-stream', title: d.file?.name || d.title, data: file ? base64(file.bytes) : undefined, size: d.file?.size }) }],
         }));
         break;
@@ -275,7 +288,7 @@ export function toBundle({ profile, kind, records, files = new Map(), share = nu
         break;
       case 'note':
         add(compact({
-          resourceType: 'DocumentReference', meta: m, status: 'current', subject, type: { text: 'Patient journal note' }, date: instant(d.date),
+          resourceType: 'DocumentReference', meta: m, status: 'current', subject, type: { text: 'Patient journal note' }, date: dated(d.date),
           description: d.title, content: [{ attachment: textAttachment(d.title || 'Note', d.body || '') }],
         }));
         break;
