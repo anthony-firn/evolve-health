@@ -5,6 +5,8 @@ import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
+import net from 'node:net';
+import { format } from 'node:util';
 import { createServer } from '../node/server.mjs';
 import { createAccount } from '../web/src/core/account.mjs';
 import { newMembership } from '../web/src/core/membership.mjs';
@@ -272,6 +274,42 @@ test('request bodies are limited per route before any of it is read', async () =
   assert.equal(await partialRequest(url, 'POST', '/v1/accounts/abcdefghijklmnopqrstuv/inbox', { 'content-length': mb(1) }), 413);
   assert.equal(await partialRequest(url, 'PUT', '/v1/spaces/abcdefghijklmnop/blobs/abc', { 'content-length': mb(2) }), 413);
   assert.equal(await partialRequest(url, 'PUT', '/v1/shares/abcdefghijklmnop', { 'content-length': mb(10) }), 401, 'large uploads need a known account first');
+});
+
+/** Send raw bytes on a socket; resolves with the status line of the answer, or 'no answer'. */
+function rawRequest(url, bytes) {
+  return new Promise((resolve) => {
+    const socket = net.connect(Number(new URL(url).port), '127.0.0.1');
+    let got = '';
+    const done = () => { resolve(got.split('\r\n')[0] || 'no answer'); socket.destroy(); };
+    socket.on('data', (d) => { got += d; if (got.includes('\r\n')) done(); });
+    socket.on('error', done);
+    socket.on('close', done);
+    setTimeout(done, 1500);
+    socket.write(bytes);
+  });
+}
+
+test('a request whose URL does not parse gets 400, and the node keeps answering', async () => {
+  const { url } = await node({ app: 'web' });
+  assert.equal(await rawRequest(url, 'GET //[ HTTP/1.1\r\nHost: node\r\n\r\n'), 'HTTP/1.1 400 Bad Request');
+  assert.equal(await rawRequest(url, 'GET /%E0 HTTP/1.1\r\nHost: node\r\n\r\n'), 'HTTP/1.1 400 Bad Request', 'an app path that does not decode');
+  assert.equal((await fetch(`${url}/v1/info`)).status, 200);
+  assert.equal((await fetch(`${url}/`)).status, 200);
+});
+
+test('an upload the client aborts is logged as one line, not as a node error', async () => {
+  const { url } = await node();
+  const logged = [];
+  const original = console.error;
+  console.error = (...args) => logged.push(format(...args));
+  try {
+    assert.equal(await partialRequest(url, 'PUT', '/v1/accounts/abcdefghijklmnopqrstuv', { 'content-length': '1000' }), 'waiting');
+    for (let i = 0; i < 100 && !logged.length; i++) await new Promise((r) => setTimeout(r, 20));
+  } finally {
+    console.error = original;
+  }
+  assert.deepEqual(logged, ['PUT /v1/accounts aborted by the client']);
 });
 
 test('behind a trusted proxy, rate limits key on the client address it reports', async () => {

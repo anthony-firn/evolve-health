@@ -93,7 +93,8 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
   }
 
   async function serveApp(req, res, pathname) {
-    let rel = decodeURIComponent(pathname).replace(/^\/+/, '');
+    let rel;
+    try { rel = decodeURIComponent(pathname).replace(/^\/+/, ''); } catch { res.writeHead(400, { 'Content-Type': 'text/plain' }).end('Bad request'); return; }
     let file = resolve(appRoot, rel);
     if (file !== appRoot && !file.startsWith(appRoot + sep)) { res.writeHead(404).end(); return; }
     try {
@@ -111,10 +112,14 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
   }
 
   return http.createServer(async (req, res) => {
-    const url = new URL(req.url, 'http://node');
     const started = Date.now();
-    res.on('finish', () => { if (log) console.log(`${req.method} ${url.pathname.split('/').slice(0, 3).join('/')} ${res.statusCode} ${Date.now() - started}ms`); });
+    let area = ''; // the start of the path, for log lines: ids stay out of the log
+    res.on('finish', () => { if (log) console.log(`${req.method} ${area} ${res.statusCode} ${Date.now() - started}ms`); });
     try {
+      // Everything taken from the request, the URL too, is handled inside this try: a throw outside it would end the process.
+      if (!URL.canParse(req.url, 'http://node')) throw Object.assign(new Error('Bad request URL'), { status: 400 });
+      const url = new URL(req.url, 'http://node');
+      area = url.pathname.split('/').slice(0, 3).join('/');
       if (url.pathname.startsWith('/v1/')) {
         cors(req, res);
         res.setHeader('Cache-Control', 'no-store');
@@ -136,7 +141,8 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
       res.writeHead(404, { 'Content-Type': 'text/plain' }).end(`Evolve Health node ${NODE_VERSION}. API under /v1/.`);
     } catch (err) {
       if (!res.headersSent) res.writeHead(err.status || 500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: err.status ? err.message : 'Internal error' }));
-      if (!err.status) console.error(err);
+      if (err.code === 'ECONNRESET') console.error(`${req.method} ${area} aborted by the client`); // not a node fault: one line, no stack
+      else if (!err.status) console.error(err);
     }
   });
 }
