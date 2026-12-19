@@ -137,7 +137,12 @@ refused with 507 when the owner is at quota); shares count against their creator
 account record (sealed keyring) against the account. The bundled server limits each route's body before
 reading it (shares: the share limit; operations: 16 MiB; membership: 4 MiB; keyring: 3 MiB; file chunks:
 300 KiB; inbox: 16 KiB; anything else: 64 KiB), and bodies over 1 MiB need a signature header naming an
-account the node knows, except registration. Bodies being received and handled at once share one limit
-(256 MiB by default, `--inflight-mb`; a body of unknown length counts at its route's limit): a request
-that would go over it is answered 503 with `Retry-After` before its body is read, and a single body larger
-than the whole limit 413.
+account the node knows, except registration. Body bytes count against one limit as they arrive, until
+their request is done (256 MiB by default, `--inflight-mb`), and one client address, or one account named
+in the `Authorization` header, may hold a quarter of it, which is also the largest body the server takes
+(larger: 413). Nothing is set aside before bytes arrive: a request whose stated length cannot fit now is
+answered 503 with `Retry-After` before its body is read, and one that would go over while it is read gets
+503 and its connection is closed. A body that sends nothing for 30 seconds is dropped, and Node.js's
+header and request timeouts are set to 20 seconds and 5 minutes. At worst, bodies take about twice the
+limit in memory for a moment (each is copied once when complete), plus Node.js's read buffer per open
+connection.

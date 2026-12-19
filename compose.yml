@@ -10,6 +10,7 @@ services:
       EH_REGISTRATION: ${EH_REGISTRATION:-open}
       EH_CODES: ${EH_CODES:-}
       EH_QUOTA_MB: ${EH_QUOTA_MB:-2048}
+      EH_INFLIGHT_MB: ${EH_INFLIGHT_MB:-256}
       # Only Caddy (or another proxy on this machine) reaches the node, so rate limits use its X-Forwarded-For.
       EH_TRUST_PROXY: ${EH_TRUST_PROXY:-1}
     volumes:

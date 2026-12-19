@@ -148,8 +148,8 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
 - `tests/crypto.test.mjs`: AES-256-GCM, X25519 key wrapping and Ed25519 reject a wrong key, a wrong context
   or any changed byte; padding buckets; the account key needs both the passphrase and the Secret Key.
 - `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS,
-  hosted share PIN tries, body limits before reading and across uploads in flight, rate limits behind a
-  trusted proxy.
+  hosted share PIN tries, body limits before reading, body bytes counted as they arrive per client and in
+  total with stalled uploads holding only what they sent, rate limits behind a trusted proxy.
 - `tests/web.test.mjs`: which attachment types open in a tab, the CSP meta tag, the service worker's caches.
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
   (negation, narrative references, no DTD expansion), ZIP and decompression limits, share packages and PINs, transcripts, and no

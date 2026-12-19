@@ -333,52 +333,155 @@ test('an upload the client aborts is logged as one line, not as a node error', a
   assert.deepEqual(logged, ['PUT /v1/accounts aborted by the client']);
 });
 
-/** A PUT of `size` bytes (chunked when null) that sends its first byte; `rest(n)` sends n more and ends it, `abort` drops it. */
-function upload(url, path, size) {
-  const req = http.request(url + path, { method: 'PUT', headers: size === null ? {} : { 'content-length': String(size) } });
+const KiB = 1024, MiB = 1024 * KiB;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Waits until `fn()` is true. */
+async function until(fn, what = 'condition') {
+  for (const end = Date.now() + 5000; !fn(); await sleep(5)) if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+}
+
+/**
+ * A PUT of `size` bytes (chunked when null) from client address `from` (seen behind a trusted proxy), naming `acct`
+ * if given, that sends `first` bytes now; `send(n)` sends more, `end(n)` sends n and ends it, `abort` drops it.
+ */
+function upload(url, path, size, { from = '203.0.113.1', acct, first = 1 } = {}) {
+  const headers = { 'x-forwarded-for': from, ...(size !== null && { 'content-length': String(size) }), ...(acct && { authorization: `EH1 acct=${acct},t=0,sig=x` }) };
+  const req = http.request(url + path, { method: 'PUT', headers, agent: false });
   const res = new Promise((resolve, reject) => {
     req.on('response', (r) => { r.resume(); resolve(r); });
     req.on('error', (err) => (['ECONNRESET', 'EPIPE'].includes(err.code) ? resolve(null) : reject(err)));
   });
-  req.write('x');
-  return { res, rest: (n = size - 1) => req.end('x'.repeat(n)), abort: () => req.destroy() };
+  req.flushHeaders();
+  if (first) req.write('x'.repeat(first));
+  return { res, status: async () => (await res)?.statusCode ?? 'reset', send: (n) => req.write('x'.repeat(n)), end: (n) => req.end('x'.repeat(n)), abort: () => req.destroy() };
 }
 
-test('request bodies in flight are limited across uploads; finished, failed and aborted ones free their share', { timeout: 20000 }, async () => {
-  const KiB = 1024;
-  const { url, server } = await node({ inflightBytes: 300 * KiB });
-  const path = '/v1/accounts/abcdefghijklmnopqrstuv'; // registration: read without a known account, up to the limit
-  /** Resolves when the node receives its next request, with `done`: resolved once the node is through with it, however it ended. */
-  const next = () => new Promise((resolve) => server.once('request', (req, res) => resolve({ done: new Promise((done) => res.once('close', () => setImmediate(done))) })));
-  /** Whether an upload of the whole limit is let in, which it is only when nothing else holds a share. */
-  const fits = async () => { const u = upload(url, path, 300 * KiB); u.rest(); return (await u.res).statusCode !== 503; };
+test('body bytes count as they arrive, in total and per client address and account; finished, failed and aborted uploads free theirs', { timeout: 20000 }, async () => {
+  const { url, server } = await node({ inflightBytes: 400 * KiB, trustProxy: true }); // a quarter, 100 KiB, per address and per account
+  const path = '/v1/accounts/abcdefghijklmnopqrstuv'; // registration: read without a known account
+  const total = () => server.inflight()[''] || 0;
+  const ip = (n) => `203.0.113.${n}`;
+  const original = console.error;
+  console.error = () => {}; // aborted uploads are logged
 
-  const arrived = next();
-  const held = upload(url, path, 200 * KiB);
-  const a = await arrived;
-  const busy = upload(url, path, 200 * KiB);
-  const res = await busy.res;
-  assert.equal(res.statusCode, 503, 'answered with one byte of its body sent');
-  assert.ok(Number(res.headers['retry-after']) > 0);
-  busy.abort();
-  assert.equal((await fetch(`${url}/v1/info`)).status, 200, 'requests without a body are not held back');
-  held.abort();
-  await a.done;
-  assert.ok(await fits(), 'an aborted upload frees its share');
-  assert.ok(await fits(), 'and so does a finished one');
+  try {
+    const a = upload(url, path, 60 * KiB, { from: ip(1), first: 50 * KiB });
+    await until(() => total() === 50 * KiB, 'the first 50 KiB');
+    const a2 = upload(url, path, 60 * KiB, { from: ip(1), first: 0 });
+    assert.equal(await a2.status(), 503, 'one address over its quarter: refused before its body is read');
+    assert.ok(Number((await a2.res).headers['retry-after']) > 0);
+    a2.abort();
+    const b = upload(url, path, 60 * KiB, { from: ip(2), first: 0 });
+    b.end(60 * KiB);
+    assert.equal(await b.status(), 400, 'another address is read and handled (the body is not a keyring)');
 
-  const arrivedC = next();
-  const chunked = upload(url, path, null);
-  const c = await arrivedC;
-  const small = upload(url, path, 1);
-  assert.equal((await small.res).statusCode, 503, 'a body of unknown length counts at its route limit');
-  small.abort();
-  chunked.rest(300 * KiB); // over the limit: refused while it is read
-  await c.done;
-  assert.ok(await fits(), 'a failed upload frees its share');
-  const big = upload(url, path, 301 * KiB);
-  assert.equal((await big.res).statusCode, 413, 'a body over the whole limit could never fit');
-  big.abort();
+    const c = upload(url, path, 90 * KiB, { from: ip(3), acct: 'AAAAAAAAAAAAAAAAAAAAAA', first: 80 * KiB });
+    await until(() => total() === 130 * KiB, 'the account upload');
+    const d = upload(url, path, 30 * KiB, { from: ip(4), acct: 'AAAAAAAAAAAAAAAAAAAAAA', first: 0 });
+    assert.equal(await d.status(), 503, 'one account over its quarter, from any address');
+    d.abort();
+    const e = upload(url, path, 30 * KiB, { from: ip(4), acct: 'BBBBBBBBBBBBBBBBBBBBBB', first: 0 });
+    e.end(30 * KiB);
+    assert.equal(await e.status(), 400);
+
+    const f = upload(url, path, 100 * KiB, { from: ip(5), first: 100 * KiB - 1 });
+    const g = upload(url, path, 100 * KiB, { from: ip(6), first: 100 * KiB - 1 });
+    await until(() => total() === 330 * KiB - 2, 'two more addresses');
+    const h = upload(url, path, 80 * KiB, { from: ip(7), first: 0 });
+    assert.equal(await h.status(), 503, 'the total stays within the limit');
+    h.abort();
+    const i = upload(url, path, null, { from: ip(7), first: 60 * KiB });
+    await until(() => total() === 390 * KiB - 2, 'a body of unknown length');
+    i.send(20 * KiB);
+    assert.equal(await i.status(), 503, 'refused while it is read, once the total would go over');
+    await until(() => total() === 330 * KiB - 2, 'the refused upload to free its bytes');
+    assert.ok(total() <= 400 * KiB);
+
+    a.abort();
+    await until(() => total() === 280 * KiB - 2, 'an aborted upload to free its bytes');
+    c.end(10 * KiB);
+    assert.equal(await c.status(), 400);
+    f.end(1);
+    assert.equal(await f.status(), 400);
+    assert.equal(total(), 100 * KiB - 1, 'finished uploads free theirs');
+    const j = upload(url, path, null, { from: ip(8), first: 50 * KiB });
+    await until(() => total() === 150 * KiB - 1, 'a body that will grow too large');
+    j.send(60 * KiB);
+    assert.equal(await j.status(), 413);
+    await until(() => total() === 100 * KiB - 1, 'a failed upload to free its bytes');
+    g.abort();
+    await until(() => total() === 0, 'the last upload to free its bytes');
+    assert.deepEqual(server.inflight(), {});
+    const big = upload(url, path, 100 * KiB + 1, { from: ip(9), first: 0 });
+    assert.equal(await big.status(), 413, 'a body larger than one client may hold could never fit');
+    big.abort();
+  } finally {
+    console.error = original;
+  }
+});
+
+test('stalled uploads without a valid signature hold only the bytes they sent; others still upload', { timeout: 30000 }, async () => {
+  const { url, server } = await node({ rateLimit: 100000, trustProxy: true }); // 256 MiB in all, 64 MiB per address or account
+  const v = await person('Uma');
+  await v.addNode(url);
+  await v.syncAll();
+  const port = Number(new URL(url).port);
+  const sockets = [], answers = [];
+  const open = (bytes) => new Promise((resolve) => {
+    const s = net.connect(port, '127.0.0.1', () => { s.write(bytes); resolve(); });
+    s.on('error', () => {});
+    s.once('data', (d) => answers.push(String(d).split('\r\n')[0]));
+    sockets.push(s);
+  });
+  // The three ways a review found to hold the old limit, each sending one byte of its body and then nothing:
+  // registrations declaring 3 MiB and a hash list declaring 1 MiB, from no account;
+  const stranger = 'Host: x\r\nX-Forwarded-For: 203.0.113.9';
+  for (let i = 0; i < 85; i++) await open(`PUT /v1/accounts/AAAAAAAAAAAAAAAAAAAA${String(i).padStart(2, '0')} HTTP/1.1\r\n${stranger}\r\nContent-Length: 3145728\r\n\r\nx`);
+  await open(`POST /v1/spaces/x/blobs HTTP/1.1\r\n${stranger}\r\nContent-Length: 1048576\r\n\r\nx`);
+  // bodies of unknown length on the 1 MiB route, from no account;
+  for (let i = 0; i < 256; i++) await open(`POST /v1/spaces/x/blobs HTTP/1.1\r\n${stranger}\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n`);
+  // and 64 MiB shares naming a known account with a bogus signature, from four more addresses. Each declares all
+  // that one account may hold, so once the first holds its byte the other three are refused unread.
+  for (let i = 0; i < 4; i++) await open(`PUT /v1/shares/AAAAAAAAAAAAAAAAAAAAA${i} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.${i}\r\nAuthorization: EH1 acct=${v.session.acct},t=0,sig=x\r\nContent-Length: 67108864\r\n\r\nx`);
+  await until(() => answers.length === 3, 'the three shares over the account quarter to be refused');
+  assert.deepEqual(answers, Array(3).fill('HTTP/1.1 503 Service Unavailable'));
+  await until(() => server.inflight()[''] === 85 + 1 + 256 + 1, 'every stalled body to be counted');
+
+  const space = await v.createProfile({ kind: 'person', name: 'Uma' });
+  await space.put('note', { title: 'still syncing' });
+  await v.syncAll();
+  assert.equal(v.nodeStatus.get(url).ok, true, v.nodeStatus.get(url).error);
+  assert.ok(await v.publishShare(url, new Uint8Array(8 * MiB), Date.now() + 60000), 'a large upload from the account they name');
+  assert.equal(server.inflight()[''], 343, 'what they hold is what they sent');
+  assert.equal(answers.length, 3, 'the stalled uploads are still waiting');
+
+  const original = console.error;
+  console.error = () => {}; // each dropped upload is logged
+  try {
+    for (const s of sockets) s.destroy();
+    await until(() => !server.inflight()[''], 'closed connections to free their bytes');
+  } finally {
+    console.error = original;
+  }
+});
+
+test('a body that stops arriving is dropped after the idle time and frees what it held; a slow one is read', async () => {
+  const { url, server } = await node({ bodyIdleMs: 500, trustProxy: true });
+  const path = '/v1/accounts/abcdefghijklmnopqrstuv';
+  const s = net.connect(Number(new URL(url).port), '127.0.0.1');
+  s.on('error', () => {});
+  const closed = new Promise((r) => s.on('close', r));
+  const t = Date.now();
+  s.write(`PUT ${path} HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\n${'x'.repeat(10)}`);
+  await until(() => server.inflight()[''] === 10, 'the first bytes');
+  await Promise.race([closed, sleep(3000).then(() => assert.fail('the stalled connection is still open'))]);
+  assert.ok(Date.now() - t >= 450, 'not before the idle time');
+  assert.deepEqual(server.inflight(), {});
+  const slow = upload(url, path, 6, { first: 1 });
+  for (let i = 0; i < 4; i++) { await sleep(150); slow.send(1); }
+  await sleep(150);
+  slow.end(1);
+  assert.equal(await slow.status(), 400, 'read to the end and handled');
 });
 
 test('behind a trusted proxy, rate limits key on the client address it reports', async () => {

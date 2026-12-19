@@ -30,12 +30,17 @@ const MIME = {
 
 const KiB = 1024, MiB = 1024 * KiB;
 
-export function createServer({ dataDir, app, allowOrigin = '*', log = false, rateLimit = 1200, trustProxy = false, inflightBytes = 256 * MiB, ...config }) {
+export function createServer({ dataDir, app, allowOrigin = '*', log = false, rateLimit = 1200, trustProxy = false, inflightBytes = 256 * MiB, bodyIdleMs = 30000, ...config }) {
   if (!(inflightBytes > 0)) throw new Error('The limit on request bodies in flight (--inflight-mb) must be a positive number');
   const node = new StorageNode({ kv: new FsKV(resolve(dataDir)), config: { ...config, onError: (e) => console.error(e) } });
   const appRoot = app ? resolve(app) : null;
   const buckets = new Map();
-  let inflight = 0; // bytes of request bodies being received or handled, across all requests
+  // Bytes of request bodies received and not yet done with: in total (key ''), and per client address and
+  // per account named in the request, each of which may hold a quarter of the total. Counted as they arrive.
+  const inflight = new Map();
+  const perClient = inflightBytes / 4;
+  const capOf = (key) => (key ? perClient : inflightBytes);
+  const busy = () => Object.assign(new Error('The node is busy receiving other uploads. Try again shortly.'), { status: 503, headers: { 'Retry-After': '10', Connection: 'close' } });
 
   // Behind a reverse proxy every request arrives from the proxy. With trustProxy the client is the last
   // address the proxy added to X-Forwarded-For; only turn it on when the node is reachable only through it.
@@ -82,13 +87,23 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
     if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('Access-Control-Allow-Private-Network', 'true');
   }
 
-  async function readBody(req, limit) {
+  /** Read a body up to `limit`, counting each chunk for `held.keys` before keeping it; a body that stops arriving is dropped. */
+  async function readBody(req, limit, held) {
     const chunks = [];
     let size = 0;
-    for await (const chunk of req) {
-      size += chunk.length;
-      if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413 });
-      chunks.push(chunk);
+    const stalled = setTimeout(() => req.destroy(Object.assign(new Error('Request body stalled'), { status: 408 })), bodyIdleMs);
+    try {
+      for await (const chunk of req) {
+        stalled.refresh();
+        size += chunk.length;
+        if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413, headers: { Connection: 'close' } });
+        if (held.keys.some((k) => (inflight.get(k) || 0) + chunk.length > capOf(k))) throw busy();
+        for (const k of held.keys) inflight.set(k, (inflight.get(k) || 0) + chunk.length);
+        held.bytes += chunk.length;
+        chunks.push(chunk);
+      }
+    } finally {
+      clearTimeout(stalled);
     }
     const buf = Buffer.concat(chunks);
     return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -113,10 +128,10 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
     }
   }
 
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     const started = Date.now();
     let area = ''; // the start of the path, for log lines: ids stay out of the log
-    let held = 0; // this request's part of `inflight`
+    const held = { keys: [], bytes: 0 }; // this request's part of `inflight`
     res.on('finish', () => { if (log) console.log(`${req.method} ${area} ${res.statusCode} ${Date.now() - started}ms`); });
     try {
       // Everything taken from the request, the URL too, is handled inside this try: a throw outside it would end the process.
@@ -129,16 +144,17 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
         if (!allowed(clientAddress(req))) { res.writeHead(429, { 'Content-Type': 'application/json' }).end('{"error":"Too many requests"}'); return; }
-        const limit = Math.min(bodyLimit(req.method, url.pathname), inflightBytes);
-        const refuse = (status, error, headers) => res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close', ...headers }).end(JSON.stringify({ error }));
+        const limit = Math.min(bodyLimit(req.method, url.pathname), perClient);
+        const refuse = (status, error) => res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({ error }));
         if (Number(req.headers['content-length'] || 0) > limit) { refuse(413, 'Body too large'); return; }
         // Registration is the one large body that comes from an account the node does not know yet.
         if (limit > MiB && !url.pathname.startsWith('/v1/accounts/') && !await knownSigner(req)) { refuse(401, 'Signed request from a registered account required'); return; }
-        // Bodies being received or handled share one limit across requests; one of unknown length counts at its route's limit.
-        const size = req.headers['content-length'] !== undefined ? Number(req.headers['content-length']) : req.headers['transfer-encoding'] ? limit : 0;
-        if (inflight + size > inflightBytes) { refuse(503, 'The node is busy receiving other uploads. Try again shortly.', { 'Retry-After': '10' }); return; }
-        inflight += held = size;
-        const out = await node.handle({ method: req.method, path: url.pathname + url.search, headers: req.headers, body: await readBody(req, limit) });
+        // Nothing is set aside for a body before its bytes arrive, but one that cannot fit now is refused unread.
+        const acct = /^EH1 acct=([A-Za-z0-9_-]{22}),/.exec(req.headers.authorization || '')?.[1];
+        held.keys = ['', `ip:${clientAddress(req)}`, ...(acct ? [`acct:${acct}`] : [])];
+        const size = Number(req.headers['content-length'] || 0) || (req.headers['transfer-encoding'] ? 1 : 0);
+        if (size && held.keys.some((k) => (inflight.get(k) || 0) + size > capOf(k))) throw busy();
+        const out = await node.handle({ method: req.method, path: url.pathname + url.search, headers: req.headers, body: await readBody(req, limit, held) });
         for (const [k, v] of Object.entries(out.headers || {})) res.setHeader(k, v);
         if (out.bytes) res.writeHead(out.status, { 'Content-Type': 'application/octet-stream' }).end(out.bytes);
         else res.writeHead(out.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(out.json));
@@ -147,13 +163,17 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
       if (appRoot && (req.method === 'GET' || req.method === 'HEAD')) { await serveApp(req, res, url.pathname); return; }
       res.writeHead(404, { 'Content-Type': 'text/plain' }).end(`Evolve Health node ${NODE_VERSION}. API under /v1/.`);
     } catch (err) {
-      if (!res.headersSent) res.writeHead(err.status || 500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: err.status ? err.message : 'Internal error' }));
+      if (!res.headersSent) res.writeHead(err.status || 500, { 'Content-Type': 'application/json', ...err.headers }).end(JSON.stringify({ error: err.status ? err.message : 'Internal error' }));
       if (err.code === 'ECONNRESET') console.error(`${req.method} ${area} aborted by the client`); // not a node fault: one line, no stack
       else if (!err.status) console.error(err);
     } finally {
-      inflight -= held;
+      if (held.bytes) for (const k of held.keys) { const left = inflight.get(k) - held.bytes; if (left > 0) inflight.set(k, left); else inflight.delete(k); }
     }
   });
+  server.inflight = () => Object.fromEntries(inflight); // body bytes held, '' for the total
+  server.headersTimeout = 20000; // request line and headers
+  server.requestTimeout = 300000; // the whole request, body included (the Node.js default)
+  return server;
 }
 
 function main() {
