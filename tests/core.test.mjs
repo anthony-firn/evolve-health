@@ -418,6 +418,21 @@ test('accepting an invite does not make the inviter’s node a default for your 
   owner.lock(); helper.lock();
 });
 
+test('a node refusing one profile does not stop the other profiles on it from syncing', async () => {
+  const { owner, profile, helper } = await sharedProfile('Ada', 'Bea');
+  await helper.addNode(url);
+  const own = await helper.createProfile({ kind: 'pet', name: 'Bea cat' });
+  await sync(helper);
+  const real = helper.client.bind(helper);
+  helper.client = (u) => ({ request: (m, p, o) => (m === 'GET' && p === `/v1/spaces/${profile.id}` ? Promise.reject(new NodeError(403, 'Not a member with that access')) : real(u).request(m, p, o)) });
+  await own.put('note', { title: 'written after the refusals started' });
+  await helper.syncAll();
+  assert.equal(helper.nodeStatus.get(url).ok, false, 'the refusal is still reported');
+  const ops = await helper.db.getOps(own.id);
+  assert.equal(await helper.db.getMeta(`push:${url}:${own.id}`), ops.at(-1).lseq, 'the other profile synced');
+  owner.lock(); helper.lock();
+});
+
 test('a node rejects writes from people who are not members and forged membership', async () => {
   const owner = await account('Eve');
   await owner.addNode(url);

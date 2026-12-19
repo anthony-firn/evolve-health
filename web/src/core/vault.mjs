@@ -297,8 +297,12 @@ export class Vault {
           // pending invites, which are not this account's defaults for its own profiles.
           await this.syncAccount(url);
           await this.syncPending(url);
-          for (const space of [...this.spaces.values()]) if ((space.membership.nodes || []).includes(url)) await this.syncSpace(space, url);
+          let failed = null; // one profile's problem does not hold up the others or the inbox
+          for (const space of [...this.spaces.values()]) {
+            if ((space.membership.nodes || []).includes(url)) await this.syncSpace(space, url).catch((err) => { failed ||= err; });
+          }
           await this.processInbox(url);
+          if (failed) throw failed;
         } catch (err) {
           Object.assign(status, { ok: false, error: err.message });
         }
