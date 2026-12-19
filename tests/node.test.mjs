@@ -27,7 +27,7 @@ async function node(config = {}) {
   const server = createServer({ dataDir: dir, ...config });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   cleanup.push(async () => { server.closeAllConnections(); server.close(); await rm(dir, { recursive: true, force: true }); });
-  return { url: `http://127.0.0.1:${server.address().port}`, dir };
+  return { url: `http://127.0.0.1:${server.address().port}`, dir, server };
 }
 
 async function person(name) {
@@ -310,6 +310,54 @@ test('an upload the client aborts is logged as one line, not as a node error', a
     console.error = original;
   }
   assert.deepEqual(logged, ['PUT /v1/accounts aborted by the client']);
+});
+
+/** A PUT of `size` bytes (chunked when null) that sends its first byte; `rest(n)` sends n more and ends it, `abort` drops it. */
+function upload(url, path, size) {
+  const req = http.request(url + path, { method: 'PUT', headers: size === null ? {} : { 'content-length': String(size) } });
+  const res = new Promise((resolve, reject) => {
+    req.on('response', (r) => { r.resume(); resolve(r); });
+    req.on('error', (err) => (['ECONNRESET', 'EPIPE'].includes(err.code) ? resolve(null) : reject(err)));
+  });
+  req.write('x');
+  return { res, rest: (n = size - 1) => req.end('x'.repeat(n)), abort: () => req.destroy() };
+}
+
+test('request bodies in flight are limited across uploads; finished, failed and aborted ones free their share', { timeout: 20000 }, async () => {
+  const KiB = 1024;
+  const { url, server } = await node({ inflightBytes: 300 * KiB });
+  const path = '/v1/accounts/abcdefghijklmnopqrstuv'; // registration: read without a known account, up to the limit
+  /** Resolves when the node receives its next request, with `done`: resolved once the node is through with it, however it ended. */
+  const next = () => new Promise((resolve) => server.once('request', (req, res) => resolve({ done: new Promise((done) => res.once('close', () => setImmediate(done))) })));
+  /** Whether an upload of the whole limit is let in, which it is only when nothing else holds a share. */
+  const fits = async () => { const u = upload(url, path, 300 * KiB); u.rest(); return (await u.res).statusCode !== 503; };
+
+  const arrived = next();
+  const held = upload(url, path, 200 * KiB);
+  const a = await arrived;
+  const busy = upload(url, path, 200 * KiB);
+  const res = await busy.res;
+  assert.equal(res.statusCode, 503, 'answered with one byte of its body sent');
+  assert.ok(Number(res.headers['retry-after']) > 0);
+  busy.abort();
+  assert.equal((await fetch(`${url}/v1/info`)).status, 200, 'requests without a body are not held back');
+  held.abort();
+  await a.done;
+  assert.ok(await fits(), 'an aborted upload frees its share');
+  assert.ok(await fits(), 'and so does a finished one');
+
+  const arrivedC = next();
+  const chunked = upload(url, path, null);
+  const c = await arrivedC;
+  const small = upload(url, path, 1);
+  assert.equal((await small.res).statusCode, 503, 'a body of unknown length counts at its route limit');
+  small.abort();
+  chunked.rest(300 * KiB); // over the limit: refused while it is read
+  await c.done;
+  assert.ok(await fits(), 'a failed upload frees its share');
+  const big = upload(url, path, 301 * KiB);
+  assert.equal((await big.res).statusCode, 413, 'a body over the whole limit could never fit');
+  big.abort();
 });
 
 test('behind a trusted proxy, rate limits key on the client address it reports', async () => {

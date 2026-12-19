@@ -137,4 +137,7 @@ refused with 507 when the owner is at quota); shares count against their creator
 account record (sealed keyring) against the account. The bundled server limits each route's body before
 reading it (shares: the share limit; operations: 16 MiB; membership: 4 MiB; keyring: 3 MiB; file chunks:
 300 KiB; inbox: 16 KiB; anything else: 64 KiB), and bodies over 1 MiB need a signature header naming an
-account the node knows, except registration.
+account the node knows, except registration. Bodies being received and handled at once share one limit
+(256 MiB by default, `--inflight-mb`; a body of unknown length counts at its route's limit): a request
+that would go over it is answered 503 with `Retry-After` before its body is read, and a single body larger
+than the whole limit 413.

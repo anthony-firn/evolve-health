@@ -30,10 +30,12 @@ const MIME = {
 
 const KiB = 1024, MiB = 1024 * KiB;
 
-export function createServer({ dataDir, app, allowOrigin = '*', log = false, rateLimit = 1200, trustProxy = false, ...config }) {
+export function createServer({ dataDir, app, allowOrigin = '*', log = false, rateLimit = 1200, trustProxy = false, inflightBytes = 256 * MiB, ...config }) {
+  if (!(inflightBytes > 0)) throw new Error('The limit on request bodies in flight (--inflight-mb) must be a positive number');
   const node = new StorageNode({ kv: new FsKV(resolve(dataDir)), config: { ...config, onError: (e) => console.error(e) } });
   const appRoot = app ? resolve(app) : null;
   const buckets = new Map();
+  let inflight = 0; // bytes of request bodies being received or handled, across all requests
 
   // Behind a reverse proxy every request arrives from the proxy. With trustProxy the client is the last
   // address the proxy added to X-Forwarded-For; only turn it on when the node is reachable only through it.
@@ -114,6 +116,7 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
   return http.createServer(async (req, res) => {
     const started = Date.now();
     let area = ''; // the start of the path, for log lines: ids stay out of the log
+    let held = 0; // this request's part of `inflight`
     res.on('finish', () => { if (log) console.log(`${req.method} ${area} ${res.statusCode} ${Date.now() - started}ms`); });
     try {
       // Everything taken from the request, the URL too, is handled inside this try: a throw outside it would end the process.
@@ -126,11 +129,15 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
         if (!allowed(clientAddress(req))) { res.writeHead(429, { 'Content-Type': 'application/json' }).end('{"error":"Too many requests"}'); return; }
-        const limit = bodyLimit(req.method, url.pathname);
-        const refuse = (status, error) => res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({ error }));
+        const limit = Math.min(bodyLimit(req.method, url.pathname), inflightBytes);
+        const refuse = (status, error, headers) => res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close', ...headers }).end(JSON.stringify({ error }));
         if (Number(req.headers['content-length'] || 0) > limit) { refuse(413, 'Body too large'); return; }
         // Registration is the one large body that comes from an account the node does not know yet.
         if (limit > MiB && !url.pathname.startsWith('/v1/accounts/') && !await knownSigner(req)) { refuse(401, 'Signed request from a registered account required'); return; }
+        // Bodies being received or handled share one limit across requests; one of unknown length counts at its route's limit.
+        const size = req.headers['content-length'] !== undefined ? Number(req.headers['content-length']) : req.headers['transfer-encoding'] ? limit : 0;
+        if (inflight + size > inflightBytes) { refuse(503, 'The node is busy receiving other uploads. Try again shortly.', { 'Retry-After': '10' }); return; }
+        inflight += held = size;
         const out = await node.handle({ method: req.method, path: url.pathname + url.search, headers: req.headers, body: await readBody(req, limit) });
         for (const [k, v] of Object.entries(out.headers || {})) res.setHeader(k, v);
         if (out.bytes) res.writeHead(out.status, { 'Content-Type': 'application/octet-stream' }).end(out.bytes);
@@ -143,6 +150,8 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
       if (!res.headersSent) res.writeHead(err.status || 500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: err.status ? err.message : 'Internal error' }));
       if (err.code === 'ECONNRESET') console.error(`${req.method} ${area} aborted by the client`); // not a node fault: one line, no stack
       else if (!err.status) console.error(err);
+    } finally {
+      inflight -= held;
     }
   });
 }
@@ -158,6 +167,7 @@ function main() {
       registration: { type: 'string', default: env.EH_REGISTRATION || 'open' },
       code: { type: 'string', multiple: true, default: (env.EH_CODES || '').split(',').filter(Boolean) },
       'quota-mb': { type: 'string', default: env.EH_QUOTA_MB || '2048' },
+      'inflight-mb': { type: 'string', default: env.EH_INFLIGHT_MB || '256' },
       app: { type: 'string', default: env.EH_APP || '' },
       'allow-origin': { type: 'string', default: env.EH_ALLOW_ORIGIN || '*' },
       log: { type: 'boolean', default: env.EH_LOG === '1' },
@@ -166,7 +176,7 @@ function main() {
     },
   });
   if (values.help) {
-    console.log('Usage: node node/server.mjs [--port 8787] [--host 127.0.0.1] [--data DIR] [--app web] [--registration open|code --code SECRET] [--quota-mb 2048] [--trust-proxy] [--log]');
+    console.log('Usage: node node/server.mjs [--port 8787] [--host 127.0.0.1] [--data DIR] [--app web] [--registration open|code --code SECRET] [--quota-mb 2048] [--inflight-mb 256] [--trust-proxy] [--log]');
     return;
   }
   if (!['open', 'code'].includes(values.registration)) throw new Error('--registration must be open or code');
@@ -174,7 +184,7 @@ function main() {
   const server = createServer({
     dataDir: values.data, app: values.app || null, allowOrigin: values['allow-origin'], log: values.log, trustProxy: values['trust-proxy'],
     name: values.name, registration: values.registration, registrationCodes: values.code,
-    quotaBytes: Number(values['quota-mb']) * 1024 * 1024,
+    quotaBytes: Number(values['quota-mb']) * 1024 * 1024, inflightBytes: Number(values['inflight-mb']) * 1024 * 1024,
   });
   server.listen(Number(values.port), values.host, () => {
     const where = `http://${values.host === '0.0.0.0' ? 'localhost' : values.host}:${values.port}`;
