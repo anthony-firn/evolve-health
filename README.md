@@ -156,7 +156,8 @@ tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (Rust, wasm32-unknown-u
   hosted share PIN tries, body limits before reading, body bytes counted as they arrive per client address
   and in total with stalled uploads holding only what they sent, the smallest in-flight limit, rate limits
   behind a trusted proxy.
-- `tests/web.test.mjs`: which attachment types open in a tab, the CSP meta tag, the service worker's caches.
+- `tests/web.test.mjs`: which attachment types open in a tab, the CSP meta tag, the service worker's caches,
+  the copy of NOTICE served with the app.
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
   (negation, narrative references, no DTD expansion), ZIP and decompression limits, share packages and PINs, transcripts, and no
   share preset preselecting a record marked private.
