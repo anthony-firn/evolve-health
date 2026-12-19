@@ -13,7 +13,7 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | Who | What they get | Why |
 |---|---|---|
 | A storage-node operator, or anyone who copies a node's disk | Account public keys, sealed keyrings, profile ids, membership (public keys and roles), padded ciphertext, share sizes and open times | Content is AES-256-GCM encrypted on the device; keyrings need the passphrase **and** the 128-bit Secret Key, which the node never receives |
-| A node trying to read or join a profile | Nothing | Membership documents are signed by the owner or an owner-certified manager; clients verify signatures, pin the inviter's keys from the invite link, and pin each profile's owner and newest membership version and epoch in the sealed keyring, so a node cannot swap the owner or roll membership back (see Known gaps for older keyrings) |
+| A node trying to read or join a profile | Nothing | Membership documents are signed by the owner or an owner-certified manager; clients verify signatures, pin the inviter's keys from the invite link, and pin each profile's owner and the newest membership version and epoch a node has held in the sealed keyring, so a node cannot swap the owner, or roll membership back on a device whose keyring has that pin (see Known gaps) |
 | A node altering or replaying data | Altered or forged operations are rejected; an operation seen before is ignored | Every operation is signed (Ed25519) and authenticated (GCM with the profile, operation id, epoch and author as associated data). A node can still withhold operations, replay a member's signed request to another node within 5 minutes, and add back-dated records together with a viewer or removed member (see Known gaps) |
 | A helper with bad intent, or a buggy device | What helpers can do: add and change records | Clients check every operation on its own and skip malformed ones, so one cannot stop a vault from opening; clock readings are checked so no record can be frozen against later edits |
 | Anyone who can reach a node | Storage up to the node's limits per account | Account records, membership documents and shares count against the quota; request bodies are limited per route before they are read; rate limits are per client address (behind a reverse proxy, with `--trust-proxy`). With open registration anyone can create accounts: use registration codes on the internet |
@@ -73,9 +73,12 @@ drops it.
 - A viewer or removed member who controls or colludes with a node can still add records dated before
   their write access ended; clients cannot tell those from real history. Nodes cannot read the dates and
   do not apply this check.
-- Keyrings saved before membership pinning pin only each profile's owner and newest key until a device with
-  pinning unlocks them; until then a node could hand a new device an older membership version with
-  the same epoch. Viewers listed before write windows existed are limited to the document's last change.
+- Pins travel in the sealed keyring, which the node stores. A node that keeps an older keyring together
+  with an older membership document can hand them to a new device signing in with the Emergency Kit: that
+  device then trusts the older membership, for example one that still lists a removed helper, and seals
+  new records with a key that helper holds, until it syncs with a node that has the newer document.
+  Keyrings saved before membership pinning pin only each profile's owner until a node confirms its
+  document. Viewers listed before write windows existed are limited to the document's last change.
 - Record fields are not type-checked one by one: a field holding an object instead of text can set
   attributes on the element that shows it (the Content Security Policy blocks scripts) or stop a view
   from rendering.

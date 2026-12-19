@@ -13,20 +13,26 @@ import { NodeClient, NodeError, normalizeNodeUrl, onRelayChange } from './sync.m
 const INVITE_DAYS = 7;
 
 // The keyring is sealed and versioned, so it remembers each profile's owner and the newest membership
-// version and epoch this account has seen. A document that contradicts them (another owner, another
+// version and epoch a node has held for it. A document that contradicts them (another owner, another
 // profile, an older version or epoch) is refused, so a node cannot swap owners or roll membership back.
-function unpinned(id, entry, doc) {
+// Version and epoch are raised only for documents fetched from or accepted by a node: a pin that names a
+// version no node holds would lock every new device out of the profile. The copy stored on this device
+// was checked when it was stored, so only its profile and owner are compared.
+function unpinned(id, entry, doc, { local = false } = {}) {
   if (doc?.space !== id) return 'wrong profile';
   if (entry.owner && doc.owner !== entry.owner) return 'owner changed';
+  if (local) return null;
   if (doc.version < (entry.version || 0)) return 'older version';
-  const epochs = Object.keys(entry.keys || {}).map(Number).filter(Number.isSafeInteger);
-  if (doc.epoch < Math.max(entry.epoch || 0, ...epochs)) return 'older epoch';
+  if (doc.epoch < (entry.epoch || 0)) return 'older epoch';
   return null;
 }
+/** Raise the pins to `doc`, which a node holds; true if anything changed. */
 function pin(entry, doc) {
+  const before = `${entry.owner}|${entry.version}|${entry.epoch}`;
   entry.owner ||= doc.owner;
   entry.version = Math.max(entry.version || 0, doc.version);
   entry.epoch = Math.max(entry.epoch || 0, doc.epoch);
+  return `${entry.owner}|${entry.version}|${entry.epoch}` !== before;
 }
 
 export class Vault {
@@ -183,18 +189,15 @@ export class Vault {
   // ---- profiles ----
 
   async loadSpaces() {
-    let upgraded = false;
     for (const [id, entry] of Object.entries(this.keyring.spaces)) {
       if (entry.removed) continue;
       const membership = await this.db.getMeta(`membership:${id}`);
-      if (!membership || unpinned(id, entry, membership)) continue;
-      if (entry.version === undefined) { pin(entry, membership); upgraded = true; } // keyrings from 0.1.0
+      if (!membership || unpinned(id, entry, membership, { local: true })) continue;
       const space = new Space({ id, db: this.db, session: this.session, clock: this.clock, membership, keys: entry.keys });
       space.onChange(() => { this.emit(); this.scheduleSync(); });
       await space.load();
       this.spaces.set(id, space);
     }
-    if (upgraded) await this.persistKeyring();
   }
 
   profiles() {
@@ -285,7 +288,7 @@ export class Vault {
     if (this.syncing) { this.again = true; return this.syncing; }
     const session = this.session;
     this.syncing = (async () => {
-      await this.loadNewSpaces(); // profiles in the keyring that are not on this device yet
+      const refused = await this.loadNewSpaces(); // profiles in the keyring that are not on this device yet
       for (const url of this.nodesInUse()) {
         if (this.session !== session) return;
         const status = { at: Date.now(), ok: true, error: null };
@@ -299,6 +302,7 @@ export class Vault {
         } catch (err) {
           Object.assign(status, { ok: false, error: err.message });
         }
+        if (status.ok && refused.has(url)) Object.assign(status, { ok: false, error: refused.get(url) });
         this.nodeStatus.set(url, status);
       }
       this.emit('sync');
@@ -337,14 +341,17 @@ export class Vault {
     await this.db.setMeta(`header:${this.session.acct}:${url}`, rec.header.version);
   }
 
+  /** Returns the nodes that sent a document this account refused, with the reason, to report as sync problems. */
   async loadNewSpaces() {
     let adopted = false;
+    const refused = new Map();
     for (const [id, entry] of Object.entries(this.keyring.spaces)) {
       if (entry.removed || this.spaces.has(id)) continue;
       for (const url of new Set([...(entry.nodes || []), ...this.keyring.nodes])) {
         try {
           const { membership } = await this.client(url).request('GET', `/v1/spaces/${id}`, { session: this.session });
-          if (unpinned(id, entry, membership) || await checkMembership(membership, null)) continue;
+          const problem = unpinned(id, entry, membership) || await checkMembership(membership, null);
+          if (problem) { refused.set(url, `This node sent a membership document for a profile that this account refused (${problem})`); continue; }
           pin(entry, membership);
           await this.adoptSpace(id, membership, entry.keys);
           adopted = true;
@@ -353,6 +360,7 @@ export class Vault {
       }
     }
     if (adopted) await this.persistKeyring();
+    return refused;
   }
 
   async adoptSpace(id, membership, keys) {
@@ -385,6 +393,9 @@ export class Vault {
     } else if (remote.version < space.membership.version) {
       await node.request('PUT', `/v1/spaces/${id}`, { session: this.session, body: space.membership });
     }
+    // The node now holds this version, so it can be pinned (see unpinned).
+    const entry = this.keyring.spaces[id];
+    if (entry && pin(entry, space.membership)) await this.persistKeyring();
 
     // Push operations this node has not seen from us, then pull what others wrote.
     const ops = await this.db.getOps(id);
@@ -480,11 +491,11 @@ export class Vault {
     if (problem) throw new Error(`That change is not allowed (${problem})`);
     space.membership = signed;
     await this.db.setMeta(`membership:${space.id}`, signed);
-    pin(this.keyring.spaces[space.id], signed);
-    await this.persistKeyring();
+    let accepted = false; // pinned only once a node holds it (see unpinned)
     for (const url of signed.nodes || []) {
-      try { await this.client(url).request('PUT', `/v1/spaces/${space.id}`, { session: this.session, body: signed }); } catch { /* retried by sync */ }
+      try { await this.client(url).request('PUT', `/v1/spaces/${space.id}`, { session: this.session, body: signed }); accepted = true; } catch { /* retried and reported by sync */ }
     }
+    if (accepted && pin(this.keyring.spaces[space.id], signed)) await this.persistKeyring(); else this.emit();
     return signed;
   }
 

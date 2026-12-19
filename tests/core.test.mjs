@@ -208,12 +208,14 @@ test('a new device refuses a membership document that swaps the owner, the profi
   const laptop = await Vault.open({ memory: true });
   lieAbout(laptop, space.id, () => served);
   await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url])), 'Ivy correct horse battery staple');
-  await sync(laptop);
+  await laptop.syncAll();
   assert.equal(laptop.space(space.id), null, 'forged owner refused');
+  assert.match(laptop.nodeStatus.get(url).error, /membership/, 'and shown as a sync problem');
   for (const doc of [v1, other.membership]) {
     served = doc;
-    await sync(laptop);
+    await laptop.syncAll();
     assert.equal(laptop.space(space.id), null, `refused ${doc === v1 ? 'rollback' : 'another profile'}`);
+    assert.equal(laptop.nodeStatus.get(url).ok, false);
   }
   served = space.membership;
   await sync(laptop);
@@ -222,21 +224,26 @@ test('a new device refuses a membership document that swaps the owner, the profi
   phone.lock(); laptop.lock();
 });
 
-test('keyrings from before membership pinning upgrade on the next unlock', async () => {
+test('keyrings from before membership pinning take pins from a node, not from this device', async () => {
   const vault = await account('Jade');
   const acct = vault.session.acct;
   const pass = 'Jade correct horse battery staple';
   const space = await vault.createProfile({ kind: 'pet', name: 'Pip' });
+  await vault.addNode(url);
+  await sync(vault);
   const entry = vault.keyring.spaces[space.id];
   delete entry.version; delete entry.epoch; // as written by 0.1.0
   await vault.persistKeyring();
   vault.lock();
   await vault.unlock(acct, pass);
-  assert.deepEqual([vault.keyring.spaces[space.id].version, vault.keyring.spaces[space.id].epoch], [1, 1]);
+  const pins = () => [vault.keyring.spaces[space.id].version, vault.keyring.spaces[space.id].epoch];
+  assert.ok(vault.space(space.id), 'the profile opens');
+  assert.deepEqual(pins(), [undefined, undefined], 'nothing pinned from the copy on this device');
+  await sync(vault);
+  assert.deepEqual(pins(), [2, 1], 'pinned once the node holds the document');
   const saved = (await vault.db.getAccount(acct)).header.version;
-  vault.lock();
-  await vault.unlock(acct, pass);
-  assert.equal((await vault.db.getAccount(acct)).header.version, saved, 'upgrade saved once');
+  await sync(vault);
+  assert.equal((await vault.db.getAccount(acct)).header.version, saved, 'saved once');
   // A document stored on this device that names another owner is not loaded.
   const attacker = (await createAccount({ passphrase: 'p', kdf: FAST })).session;
   await vault.db.setMeta(`membership:${space.id}`, await newMembership(attacker, space.id, 'pet', []));
@@ -247,6 +254,26 @@ test('keyrings from before membership pinning upgrade on the next unlock', async
 });
 
 const at = (ms) => `${ms.toString(36).padStart(9, '0')}.0000.zz`;
+
+test('a membership change no node accepted is not pinned, so a new device still opens the profile', async () => {
+  const phone = await account('Dot');
+  await phone.addNode(url);
+  const space = await phone.createProfile({ kind: 'person', name: 'Dot' });
+  await space.put('allergy', { substance: 'Penicillin' });
+  await sync(phone);
+  const real = phone.client.bind(phone);
+  phone.client = (u) => ({ request: (m, p, o) => (m === 'PUT' && p === `/v1/spaces/${space.id}` ? Promise.reject(new NodeError(507, 'Storage quota reached on this node')) : real(u).request(m, p, o)) });
+  await phone.updateMembership(space, (doc) => doc); // version 2 never reaches the node
+  await phone.syncAll();
+  assert.match(phone.nodeStatus.get(url).error, /quota/, 'the refusal is a sync problem');
+  const kit = parseKit(kitLink('https://example.test/app/', phone.session.record, [url]));
+  phone.lock(); // the phone is lost
+  const laptop = await Vault.open({ memory: true });
+  await laptop.signInWithKit(kit, 'Dot correct horse battery staple');
+  await sync(laptop);
+  assert.equal(laptop.space(space.id)?.list('allergy')[0]?.data.substance, 'Penicillin');
+  laptop.lock();
+});
 
 test('viewers and removed members cannot add records dated after their write access ended', async () => {
   const [owner, viewer, gone] = await Promise.all([1, 2, 3].map(async () => (await createAccount({ passphrase: 'p', kdf: FAST })).session));

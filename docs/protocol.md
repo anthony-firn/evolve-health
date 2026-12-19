@@ -17,10 +17,12 @@ nodeAuth          HKDF-SHA-256(secretKey, info = "evolve-health/v1/node-auth|" +
 
 The keyring holds the private keys (PKCS#8), the profile keys by epoch, node addresses, open invites,
 pending acceptances and preferences. Concurrent keyring edits from two devices are merged as a union.
-For each profile it also pins `owner` and the highest membership `version` and `epoch` this account has
-seen; a membership document for another profile, another owner, or an older version or epoch (than the pin
-or than the newest key held) is refused, so a node cannot swap owners or roll membership back. Keyrings
-without pins take them from the membership stored on the device the next time they are unlocked.
+For each profile it also pins `owner` and the highest membership `version` and `epoch` a node has held:
+raised only for a document fetched from a node or accepted by one, never for a change no node has
+accepted, so a new device can always open what the nodes hold. A document from a node for another
+profile, another owner, or an older version or epoch than the pin is refused and reported as a sync
+problem; the copy stored on the device is compared by profile and owner only. Keyrings without
+`version` and `epoch` get them the next time a node confirms the document.
 
 ## Profiles (spaces)
 
