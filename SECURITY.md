@@ -17,7 +17,7 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | A node altering or replaying data | Altered or forged operations are rejected; an operation seen before is ignored | Every operation is signed (Ed25519) and authenticated (GCM with the profile, operation id, epoch and author as associated data). A node can still withhold operations, replay a member's signed request to another node within 5 minutes, and add back-dated records together with a viewer or removed member (see Known gaps) |
 | A helper with bad intent, or a buggy device | What helpers can do: add and change records | Clients check every operation on its own and skip malformed ones, so one cannot stop a vault from opening; clock readings are checked so no record can be frozen against later edits |
 | Anyone who can reach a node | Storage up to the node's limits per account | Account records, membership documents and shares count against the quota; request bodies are limited per route before they are read; rate limits are per client address (behind a reverse proxy, with `--trust-proxy`). With open registration anyone can create accounts: use registration codes on the internet |
-| Someone on the network | Nothing beyond what the node sees | HTTPS; requests are signed with a timestamp and expire after 5 minutes, and a node accepts each signed change once |
+| Someone on the network | Nothing beyond what the node sees | HTTPS; requests are signed with a timestamp and expire after 5 minutes, and a node accepts each signed change once (it remembers them in memory, so not across a restart) |
 | Someone who gets a share link | The share, until it expires or is withdrawn | That is what a link is. Add a PIN so the link alone is not enough |
 | Someone who gets a hosted share link but not the PIN | Nothing, unless they guess the PIN in 5 tries (1 in 200,000) | The node hands out the encrypted share only for a proof of the PIN and deletes it after 5 wrong tries in a row; it stores only a hash of the proof and never has the link's secret, so it cannot test PINs itself |
 | Someone who gets a self-contained link or share file but not the PIN | The share, after guessing the PIN offline | The link or file contains the encrypted share. The PIN is stretched with Argon2id (19 MiB, 2 passes) and mixed into the key, which slows guessing, but trying all 1,000,000 PINs takes hours on one computer |
@@ -82,7 +82,7 @@ drops it.
 - Signed requests do not name the node they are for: within the 5 minutes a signature is valid, a node can
   replay a member's request to another node that holds the same account, for example to list its inbox or
   delete a share there (metadata and availability, not record content). Each node accepts a signed change
-  only once, but it cannot know whether another node has seen it.
+  only once (until it restarts), but it cannot know whether another node has seen it.
 - "Signature valid" on a SMART Health Card means it was signed by the key published at the URL named in
   the card; the issuer is not checked against a list of recognized issuers.
 - The 12-digit safety code is about 40 bits; someone holding an invite link could search for a key that

@@ -133,6 +133,9 @@ export class StorageNode {
     const m = /^EH1 acct=([A-Za-z0-9_-]{22}),t=(\d{10,16}),sig=([A-Za-z0-9_-]{80,90})$/.exec(auth);
     if (!m) throw new HttpError(401, 'Signed request required');
     const [, acct, t, sig] = m;
+    // base64url leaves spare bits in the last character: only the canonical spelling is accepted, so the
+    // same signature cannot pass as a new request below.
+    if (b64url(fromB64url(sig)) !== sig) throw new HttpError(401, 'Bad request signature');
     if (Math.abs(this.now() - Number(t)) > this.config.clockSkewMs) throw new HttpError(401, 'Request time is too far from the node clock');
     const account = pub ? null : await this.kv.getJSON(`account/${acct}`);
     const key = pub || account?.signPub;

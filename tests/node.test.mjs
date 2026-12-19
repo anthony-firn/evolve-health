@@ -187,6 +187,20 @@ test('operations are charged for everything stored, and only well-formed envelop
   assert.equal((await call('POST', `/v1/spaces/${id}/ops`, { ops: many })).status, 507);
 });
 
+test('a signature counts once however it is spelled', async () => {
+  const { call, request, n } = await direct();
+  const id = randomId(16);
+  const req = await request('PUT', `/v1/shares/${id}`, (await sealShare({ kind: 'evolve-health-share', records: [] })).bytes, { 'eh-expires': String(Date.now() + 3600000) });
+  assert.equal((await n.handle(req)).status, 201);
+  assert.equal((await call('DELETE', `/v1/shares/${id}`)).status, 200);
+  const sig = /sig=([A-Za-z0-9_-]+)/.exec(req.headers.authorization)[1];
+  const ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  const i = ABC.indexOf(sig.at(-1)), other = ABC[(i & 0b110000) | ((i + 1) & 0b001111)]; // same 64 bytes
+  const respelled = { ...req, headers: { ...req.headers, authorization: req.headers.authorization.replace(sig, sig.slice(0, -1) + other) } };
+  assert.equal((await n.handle(respelled)).status, 401);
+  assert.equal((await call('GET', '/v1/info')).status, 200);
+});
+
 /** Send the headers of a request with a body that never arrives; resolves with the status, or 'waiting'. */
 function partialRequest(url, method, path, headers) {
   return new Promise((resolve, reject) => {
