@@ -7,7 +7,8 @@ import { argon2idInline } from '../web/src/lib/kdf.mjs';
 import { hex, utf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
 import { aesKey, seal, sign, pad } from '../web/src/lib/crypto.mjs';
 import { Vault } from '../web/src/core/vault.mjs';
-import { parseKit, kitLink, passphraseStrength, suggestPassphrase } from '../web/src/core/account.mjs';
+import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount } from '../web/src/core/account.mjs';
+import { newMembership } from '../web/src/core/membership.mjs';
 import { createServer } from '../node/server.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
@@ -165,6 +166,65 @@ test('two devices of one account sync through a node; Emergency Kit signs in', a
   assert.equal(pet.space.get(rid).data.lot, 'B2');
   assert.equal(space.get(rid).data.lot, 'B2');
   phone.lock(); laptop.lock();
+});
+
+/** Make `vault` see `served()` whenever it asks a node for profile `id`'s membership. */
+function lieAbout(vault, id, served) {
+  const real = vault.client.bind(vault);
+  vault.client = (u) => ({ request: (m, p, o) => (m === 'GET' && p === `/v1/spaces/${id}` ? Promise.resolve({ membership: served(), seq: 0 }) : real(u).request(m, p, o)) });
+}
+
+test('a new device refuses a membership document that swaps the owner, the profile or rolls back', async () => {
+  const phone = await account('Ivy');
+  await phone.addNode(url);
+  const space = await phone.createProfile({ kind: 'person', name: 'Ivy' });
+  const other = await phone.createProfile({ kind: 'pet', name: 'Ivy pet' });
+  await sync(phone);
+  const v1 = space.membership;
+  await phone.updateMembership(space, (doc) => doc); // version 2
+  await sync(phone);
+  const attacker = (await createAccount({ passphrase: 'p', kdf: FAST })).session;
+  const forged = await newMembership(attacker, space.id, 'person', [url]);
+  let served = forged;
+  const laptop = await Vault.open({ memory: true });
+  lieAbout(laptop, space.id, () => served);
+  await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url])), 'Ivy correct horse battery staple');
+  await sync(laptop);
+  assert.equal(laptop.space(space.id), null, 'forged owner refused');
+  for (const doc of [v1, other.membership]) {
+    served = doc;
+    await sync(laptop);
+    assert.equal(laptop.space(space.id), null, `refused ${doc === v1 ? 'rollback' : 'another profile'}`);
+  }
+  served = space.membership;
+  await sync(laptop);
+  assert.equal(laptop.space(space.id)?.membership.version, 2);
+  assert.equal(laptop.space(space.id).profile.name, 'Ivy');
+  phone.lock(); laptop.lock();
+});
+
+test('keyrings from before membership pinning upgrade on the next unlock', async () => {
+  const vault = await account('Jade');
+  const acct = vault.session.acct;
+  const pass = 'Jade correct horse battery staple';
+  const space = await vault.createProfile({ kind: 'pet', name: 'Pip' });
+  const entry = vault.keyring.spaces[space.id];
+  delete entry.version; delete entry.epoch; // as written by 0.1.0
+  await vault.persistKeyring();
+  vault.lock();
+  await vault.unlock(acct, pass);
+  assert.deepEqual([vault.keyring.spaces[space.id].version, vault.keyring.spaces[space.id].epoch], [1, 1]);
+  const saved = (await vault.db.getAccount(acct)).header.version;
+  vault.lock();
+  await vault.unlock(acct, pass);
+  assert.equal((await vault.db.getAccount(acct)).header.version, saved, 'upgrade saved once');
+  // A document stored on this device that names another owner is not loaded.
+  const attacker = (await createAccount({ passphrase: 'p', kdf: FAST })).session;
+  await vault.db.setMeta(`membership:${space.id}`, await newMembership(attacker, space.id, 'pet', []));
+  vault.lock();
+  await vault.unlock(acct, pass);
+  assert.equal(vault.space(space.id), null);
+  vault.lock();
 });
 
 test('caregiver access: invite, approve, contribute, remove with key rotation', async () => {

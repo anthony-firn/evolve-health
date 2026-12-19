@@ -104,6 +104,7 @@ export function mergeKeyrings(a, b) {
     const mine = out.spaces[id];
     if (!mine) { out.spaces[id] = structuredClone(entry); continue; }
     mine.keys = { ...entry.keys, ...mine.keys };
+    for (const k of ['version', 'epoch']) if (entry[k] > (mine[k] || 0)) mine[k] = entry[k]; // membership pins only move forward
     if (entry.removed && !mine.removed && (entry.removedAt || 0) > (mine.addedAt || 0)) mine.removed = entry.removed;
   }
   out.invites = { ...other.invites, ...out.invites };

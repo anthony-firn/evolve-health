@@ -12,6 +12,23 @@ import { NodeClient, NodeError, normalizeNodeUrl, onRelayChange } from './sync.m
 
 const INVITE_DAYS = 7;
 
+// The keyring is sealed and versioned, so it remembers each profile's owner and the newest membership
+// version and epoch this account has seen. A document that contradicts them (another owner, another
+// profile, an older version or epoch) is refused, so a node cannot swap owners or roll membership back.
+function unpinned(id, entry, doc) {
+  if (doc?.space !== id) return 'wrong profile';
+  if (entry.owner && doc.owner !== entry.owner) return 'owner changed';
+  if (doc.version < (entry.version || 0)) return 'older version';
+  const epochs = Object.keys(entry.keys || {}).map(Number).filter(Number.isSafeInteger);
+  if (doc.epoch < Math.max(entry.epoch || 0, ...epochs)) return 'older epoch';
+  return null;
+}
+function pin(entry, doc) {
+  entry.owner ||= doc.owner;
+  entry.version = Math.max(entry.version || 0, doc.version);
+  entry.epoch = Math.max(entry.epoch || 0, doc.epoch);
+}
+
 export class Vault {
   constructor(db) {
     this.db = db;
@@ -154,7 +171,7 @@ export class Vault {
     }
     await this.db.putAccount(record);
     for (const s of backup.spaces) {
-      if (await checkMembership(s.membership, null)) continue;
+      if (s.membership?.space !== s.id || await checkMembership(s.membership, null)) continue;
       await this.db.setMeta(`membership:${s.id}`, s.membership);
       await this.db.addOps(s.id, s.ops);
       for (const [hash, data] of Object.entries(s.blobs || {})) await this.db.putBlob(s.id, hash, fromB64url(data));
@@ -166,15 +183,18 @@ export class Vault {
   // ---- profiles ----
 
   async loadSpaces() {
+    let upgraded = false;
     for (const [id, entry] of Object.entries(this.keyring.spaces)) {
       if (entry.removed) continue;
       const membership = await this.db.getMeta(`membership:${id}`);
-      if (!membership) continue;
+      if (!membership || unpinned(id, entry, membership)) continue;
+      if (entry.version === undefined) { pin(entry, membership); upgraded = true; } // keyrings from 0.1.0
       const space = new Space({ id, db: this.db, session: this.session, clock: this.clock, membership, keys: entry.keys });
       space.onChange(() => { this.emit(); this.scheduleSync(); });
       await space.load();
       this.spaces.set(id, space);
     }
+    if (upgraded) await this.persistKeyring();
   }
 
   profiles() {
@@ -194,7 +214,7 @@ export class Vault {
     membership.meta = await sealMeta(membership, keys, { names: { [this.session.acct]: this.keyring.name || 'Owner' } });
     const signed = await signMembership(this.session, membership);
     await this.db.setMeta(`membership:${id}`, signed);
-    this.keyring.spaces[id] = { keys, role: 'owner', owner: this.session.acct, kind: profile.kind, nodes: [...this.keyring.nodes], addedAt: Date.now() };
+    this.keyring.spaces[id] = { keys, role: 'owner', owner: this.session.acct, kind: profile.kind, nodes: [...this.keyring.nodes], addedAt: Date.now(), version: 1, epoch: 1 };
     await this.persistKeyring();
     const space = new Space({ id, db: this.db, session: this.session, clock: this.clock, membership: signed, keys });
     space.onChange(() => { this.emit(); this.scheduleSync(); });
@@ -316,17 +336,21 @@ export class Vault {
   }
 
   async loadNewSpaces() {
+    let adopted = false;
     for (const [id, entry] of Object.entries(this.keyring.spaces)) {
       if (entry.removed || this.spaces.has(id)) continue;
       for (const url of new Set([...(entry.nodes || []), ...this.keyring.nodes])) {
         try {
           const { membership } = await this.client(url).request('GET', `/v1/spaces/${id}`, { session: this.session });
-          if (await checkMembership(membership, null)) continue;
+          if (unpinned(id, entry, membership) || await checkMembership(membership, null)) continue;
+          pin(entry, membership);
           await this.adoptSpace(id, membership, entry.keys);
+          adopted = true;
           break;
         } catch { /* try the next node */ }
       }
     }
+    if (adopted) await this.persistKeyring();
   }
 
   async adoptSpace(id, membership, keys) {
@@ -421,6 +445,7 @@ export class Vault {
     const keys = await openGrant(this.session, doc);
     if (keys) { entry.keys = { ...entry.keys, ...keys }; space.setKeys(entry.keys); }
     entry.role = me.role;
+    pin(entry, doc);
     space.membership = doc;
     await this.db.setMeta(`membership:${space.id}`, doc);
     await this.persistKeyring();
@@ -448,10 +473,11 @@ export class Vault {
     if (problem) throw new Error(`That change is not allowed (${problem})`);
     space.membership = signed;
     await this.db.setMeta(`membership:${space.id}`, signed);
+    pin(this.keyring.spaces[space.id], signed);
+    await this.persistKeyring();
     for (const url of signed.nodes || []) {
       try { await this.client(url).request('PUT', `/v1/spaces/${space.id}`, { session: this.session, body: signed }); } catch { /* retried by sync */ }
     }
-    this.emit();
     return signed;
   }
 
@@ -618,14 +644,14 @@ export class Vault {
       }
       // The person who invited us must hold the keys named in the invite and be allowed to add people.
       const inviter = memberOf(membership, p.inviter);
-      if (await checkMembership(membership, null) || membership.owner !== p.owner || !inviter
+      if (membership?.space !== p.space || await checkMembership(membership, null) || membership.owner !== p.owner || !inviter
         || inviter.signPub !== p.inviterSign || inviter.boxPub !== p.inviterBox || ROLES[inviter.role] < ROLES.manager) {
         throw new Error('The shared profile does not match the invite');
       }
       const keys = await openGrant(this.session, membership);
       const me = memberOf(membership, this.session.acct);
       if (!keys || !me) continue;
-      this.keyring.spaces[p.space] = { keys, role: me.role, owner: p.owner, kind: membership.kind, nodes: membership.nodes, addedAt: Date.now() };
+      this.keyring.spaces[p.space] = { keys, role: me.role, owner: p.owner, kind: membership.kind, nodes: membership.nodes, addedAt: Date.now(), version: membership.version, epoch: membership.epoch };
       this.keyring.pending = this.keyring.pending.filter((x) => x.space !== p.space);
       await this.persistKeyring();
       await this.adoptSpace(p.space, membership, keys);
