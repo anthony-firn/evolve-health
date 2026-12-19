@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import QRCode from 'qrcode';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { encodeQr } from '../web/src/lib/qr.mjs';
 
 const samples = [
@@ -10,23 +11,23 @@ const samples = [
   'Z'.repeat(1200),
   'é'.repeat(700),
 ];
+// Recorded from the qrcode npm package; tests/qr-vectors.json says how.
+const { cases } = JSON.parse(readFileSync(new URL('./qr-vectors.json', import.meta.url), 'utf8'));
 
-test('matrices match the qrcode package for every mask and error level', () => {
-  for (const text of samples) {
-    for (const ecl of ['L', 'M', 'Q', 'H']) {
-      for (const mask of [0, 3, 5, 7]) {
-        let theirs;
-        try { theirs = QRCode.create(text, { errorCorrectionLevel: ecl, maskPattern: mask, toSJISFunc: undefined }); } catch { continue; }
-        // qrcode may pick a non-byte mode for some inputs; force byte mode for comparison.
-        theirs = QRCode.create([{ data: new TextEncoder().encode(text), mode: 'byte' }], { errorCorrectionLevel: ecl, maskPattern: mask });
-        const mine = encodeQr(text, { ecl, mask });
-        assert.equal(mine.version, theirs.version, `${ecl} ${text.length}`);
-        const size = theirs.modules.size;
-        for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
-          assert.equal(mine.modules[y][x], Boolean(theirs.modules.get(y, x)), `module ${x},${y} v${mine.version} ${ecl} mask ${mask}`);
-        }
-      }
+test('matrices match the recorded qrcode package matrices for every mask and error level', () => {
+  assert.equal(cases.length, samples.length * 4 * 4);
+  for (const c of cases) {
+    const text = samples[c.sample];
+    const label = `sample ${c.sample} ${c.ecl} mask ${c.mask}`;
+    if (c.tooLarge) {
+      assert.throws(() => encodeQr(text, { ecl: c.ecl, mask: c.mask }), /Too much data/, label);
+      continue;
     }
+    const mine = encodeQr(text, { ecl: c.ecl, mask: c.mask });
+    assert.equal(mine.version, c.version, label);
+    assert.equal(mine.size, c.size, label);
+    const rows = mine.modules.map((row) => row.map((m) => (m ? '1' : '0')).join('')).join('\n');
+    assert.equal(createHash('sha256').update(rows).digest('hex'), c.sha256, label);
   }
 });
 

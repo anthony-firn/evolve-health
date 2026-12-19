@@ -15,8 +15,5 @@
     "test": "node --test tests/*.test.mjs",
     "start": "node node/server.mjs --app web",
     "node": "node node/server.mjs"
-  },
-  "devDependencies": {
-    "qrcode": "^1.5.4"
   }
 }

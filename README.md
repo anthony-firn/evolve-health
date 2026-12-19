@@ -129,10 +129,9 @@ Tunnel, registration codes, quotas and backups.
 
 ## Development
 
-No build step: `web/` is served as is. Node.js 22+ for tests.
+No build step: `web/` is served as is. Node.js 22+ for tests; no npm packages, not even for development.
 
 ```sh
-npm install            # dev dependency only: the qrcode package, used as a test oracle
 npm test               # unit and integration tests (Node)
 python3 tests/browser_test.py --shots /tmp/shots   # end-to-end in Chrome (Playwright)
 tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (needs rustup; uses the Rust pinned in crates/argon2-wasm)
@@ -174,7 +173,8 @@ on Linux x86-64; other hosts have not been tried).
   share preset preselecting a record marked private.
 - `tests/fhir.test.mjs`: R4 required elements, references, time zones, dates that are not dates left out
   and counted, and an export-import round trip.
-- `tests/qr.test.mjs`: the QR encoder matches the `qrcode` package module for module.
+- `tests/qr.test.mjs`: the QR encoder matches, module for module, 76 matrices recorded from the `qrcode` package
+  (`tests/qr-vectors.json` says how).
 - `tests/browser_test.py`: the whole flow in Chrome against a node, including recording with a fake microphone.
 - CI (Linux x86-64) builds `web/src/lib/argon2.wasm` twice with `tools/build_wasm.sh`, from different
   directories and cargo homes, and fails if either build differs from the committed file by a byte or holds a
