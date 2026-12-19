@@ -6,7 +6,8 @@ const scope = new URL(self.registration.scope).pathname;
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => event.waitUntil((async () => {
-  for (const key of await caches.keys()) if (key !== CACHE) await caches.delete(key);
+  // Cache Storage is shared by every app on this origin: only this app's own older caches are removed.
+  for (const key of await caches.keys()) if (key !== CACHE && key.startsWith('evolve-health-')) await caches.delete(key);
   await self.clients.claim();
 })()));
 

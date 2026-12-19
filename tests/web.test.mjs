@@ -2,6 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import { inlineType } from '../web/src/ui/dom.mjs';
 import { APP_CSP } from '../node/server.mjs';
 
@@ -20,4 +21,19 @@ test('both pages carry the server policy as a meta tag, ahead of any script or s
     assert.equal(meta?.[1], expected, page);
     assert.ok(html.indexOf(meta[0]) < html.search(/<(script|link)\b/), page);
   }
+});
+
+test('the service worker clears only its own old caches (Cache Storage is shared by the whole origin)', async () => {
+  const listeners = {}, deleted = [];
+  const names = ['evolve-health-v0', 'evolve-health-v1', 'grid-v3', 'model-weights', 'evolve-healthy-notes'];
+  vm.runInNewContext(await readFile(new URL('../web/sw.js', import.meta.url), 'utf8'), {
+    URL,
+    location: new URL('https://example.test/play/evolve-health/sw.js'),
+    caches: { keys: async () => names, delete: async (name) => { deleted.push(name); return true; } },
+    self: { registration: { scope: 'https://example.test/play/evolve-health/' }, clients: { claim: async () => {} }, skipWaiting() {}, addEventListener: (type, fn) => { listeners[type] = fn; } },
+  });
+  let activated;
+  listeners.activate({ waitUntil: (p) => { activated = p; } });
+  await activated;
+  assert.deepEqual(deleted, ['evolve-health-v0']);
 });
