@@ -390,8 +390,11 @@ export class Vault {
       const pushedKey = `push:${url}:${id}`;
       const pushedUpTo = (await this.db.getMeta(pushedKey)) || 0;
       const toPush = ops.filter((o) => o.lseq > pushedUpTo);
-      for (let i = 0; i < toPush.length; i += 200) {
-        const batch = toPush.slice(i, i + 200);
+      for (let i = 0; i < toPush.length;) {
+        const batch = []; // at most 200 operations or about 8 MiB, under the node's 16 MiB body limit
+        for (let size = 0; i < toPush.length && batch.length < 200 && (!batch.length || size + toPush[i].c.length <= 8 * 1024 * 1024); i++) {
+          batch.push(toPush[i]); size += toPush[i].c.length;
+        }
         await node.request('POST', `/v1/spaces/${id}/ops`, { session: this.session, body: { ops: batch.map(({ lseq, ...env }) => env) } });
         await this.db.setMeta(pushedKey, batch[batch.length - 1].lseq);
       }

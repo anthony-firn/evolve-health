@@ -108,10 +108,10 @@ the node accepts timestamps within 5 minutes.
 | Method and path | Who | |
 |---|---|---|
 | `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, name, registration, limits }` |
-| `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, authHash, kdf, header }`; header version must increase |
+| `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, authHash, kdf, header }` (keys and authHash 43 characters, kdf Argon2id parameters); header version must increase |
 | `GET /v1/accounts/:acct/public` | anyone | public keys |
 | `GET /v1/accounts/:acct/header` | `Bearer nodeAuth` or the account | sealed keyring, for signing in on a new device |
-| `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares |
+| `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares; refused (409) while it owns profiles on the node |
 | `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
 | `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership |
@@ -125,4 +125,9 @@ the node accepts timestamps within 5 minutes.
 | `GET /v1/shares/:id` | anyone with the link (and `EH-Share-Pin` for a PIN) | raw bytes; records the time (only) of each open |
 | `GET /v1/shares/:id/log` · `DELETE /v1/shares/:id` | creator | opens, or withdraw |
 
-Storage written to a profile counts against its owner's quota; shares count against their creator.
+Storage written to a profile counts against its owner's quota, including its membership document (at
+least 16 KiB, so removing someone never runs into the quota); shares count against their creator, and the
+account record (sealed keyring) against the account. The bundled server limits each route's body before
+reading it (shares: the share limit; operations: 16 MiB; membership: 4 MiB; keyring: 3 MiB; file chunks:
+300 KiB; inbox: 16 KiB; anything else: 64 KiB), and bodies over 1 MiB need a signature header naming an
+account the node knows, except registration.

@@ -9,7 +9,11 @@ import { checkMembership, ROLES } from './../core/membership.mjs';
 
 export const NODE_VERSION = '0.1.0';
 const ID = /^[A-Za-z0-9_-]{16,64}$/;
+const KEY = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url
 const DAY = 86400000;
+// Every profile is charged at least this much for its membership document, so the document can grow
+// (removing someone rewraps keys for everyone left) without hitting the quota.
+const MEMBERSHIP_RESERVE = 16 * 1024;
 
 export const DEFAULT_CONFIG = {
   name: 'Evolve Health node',
@@ -143,25 +147,30 @@ export class StorageNode {
     if (typeof pub !== 'string' || await accountIdFor(fromB64url(pub)) !== acct) throw new HttpError(400, 'Account id does not match its key');
     const auth = await this.authenticate(ctx, { pub });
     if (auth.acct !== acct) throw new HttpError(403, 'Not your account');
-    if (!req.header || typeof req.header.c !== 'string' || typeof req.header.version !== 'number') throw new HttpError(400, 'Missing sealed keyring');
+    if (!req.header || typeof req.header.c !== 'string' || !Number.isSafeInteger(req.header.version)) throw new HttpError(400, 'Missing sealed keyring');
     if (req.header.c.length > 2 * 1024 * 1024) throw new HttpError(413, 'Keyring is too large');
+    // Everything stored is checked by shape and counted against the account's quota.
+    if ((req.kdf !== undefined || !existing) && !validKdf(req.kdf)) throw new HttpError(400, 'Bad key-stretching parameters');
+    if ((req.authHash !== undefined || !existing) && !KEY.test(req.authHash)) throw new HttpError(400, 'Bad sign-in proof');
+    if (!existing && (req.signPub !== pub || !KEY.test(req.boxPub))) throw new HttpError(400, 'Missing public keys');
     return this.locked(`account/${acct}`, async () => {
       const current = await this.kv.getJSON(`account/${acct}`);
+      const kept = { signPub: pub, boxPub: current?.boxPub ?? req.boxPub, authHash: req.authHash ?? current?.authHash, kdf: req.kdf ?? current?.kdf, header: { version: req.header.version, c: req.header.c } };
+      const bytes = JSON.stringify(kept).length;
       if (!current) {
         if (this.config.registration === 'code' && !this.config.registrationCodes.includes(ctx.headers['eh-node-code'])) {
           throw new HttpError(403, 'This node needs a registration code from its operator');
         }
         const count = (await this.kv.list('account/')).length;
         if (count >= this.config.maxAccounts) throw new HttpError(403, 'This node is full');
-        if (typeof req.boxPub !== 'string' || typeof req.authHash !== 'string') throw new HttpError(400, 'Missing public keys');
-        await this.kv.putJSON(`account/${acct}`, {
-          acct, signPub: req.signPub, boxPub: req.boxPub, authHash: req.authHash, kdf: req.kdf,
-          header: req.header, createdAt: this.now(), usage: 0,
-        });
+        if (bytes > this.config.quotaBytes) throw new HttpError(507, 'Storage quota reached on this node');
+        await this.kv.putJSON(`account/${acct}`, { acct, ...kept, createdAt: this.now(), usage: bytes, accountBytes: bytes });
         return json(201, { ok: true, version: req.header.version });
       }
       if (req.header.version <= current.header.version) return json(409, { error: 'Keyring version is not newer', version: current.header.version });
-      await this.kv.putJSON(`account/${acct}`, { ...current, header: req.header, kdf: req.kdf || current.kdf, authHash: req.authHash || current.authHash });
+      // Counted but never refused: a keyring is at most 2 MiB, and refusing it would stop sync.
+      const usage = Math.max(0, current.usage + bytes - (current.accountBytes ?? bytes));
+      await this.kv.putJSON(`account/${acct}`, { ...current, ...kept, usage, accountBytes: bytes });
       return json(200, { ok: true, version: req.header.version });
     });
   }
@@ -240,7 +249,13 @@ export class StorageNode {
       const problem = await checkMembership(doc, rec?.membership || null);
       if (problem === 'not newer' && rec?.membership.sig === doc.sig) return json(200, { ok: true, version: doc.version });
       if (problem) throw new HttpError(rec ? 409 : 400, `Membership rejected: ${problem}`);
-      await this.kv.putJSON(`space/${space}`, { membership: doc, seq: rec?.seq || 0, bytes: rec?.bytes || 0, createdAt: rec?.createdAt || this.now() });
+      // Charged to the owner, at least MEMBERSHIP_RESERVE. Documents stored before this are charged from
+      // their next change in size on.
+      const docBytes = Math.max(ctx.body.length, MEMBERSHIP_RESERVE);
+      const grow = docBytes - (rec ? rec.docBytes ?? docBytes : 0);
+      if (grow > 0) await this.charge(doc.owner, grow);
+      if (grow < 0) await this.refund(doc.owner, -grow);
+      await this.kv.putJSON(`space/${space}`, { membership: doc, seq: rec?.seq || 0, bytes: (rec?.bytes || 0) + grow, docBytes, createdAt: rec?.createdAt || this.now() });
       return json(rec ? 200 : 201, { ok: true, version: doc.version });
     });
   }
@@ -264,10 +279,14 @@ export class StorageNode {
     });
   }
 
-  /** Erase an account's keyring, inbox and shares. Profiles are deleted separately by their owner. */
+  /** Erase an account's keyring, inbox and shares. Profiles it owns must be deleted first, so the
+   * storage they use stays counted (deleting and registering again would otherwise reset the quota). */
   async deleteAccount(ctx, acct) {
     const auth = await this.authenticate(ctx);
     if (auth.acct !== acct) throw new HttpError(403, 'Not your account');
+    for (const key of await this.kv.list('space/')) {
+      if ((await this.kv.getJSON(key))?.membership.owner === acct) throw new HttpError(409, 'Delete the profiles you own on this node first');
+    }
     for (const key of await this.kv.list('share/')) {
       const meta = await this.kv.getJSON(key);
       if (meta?.creator === acct) await this.removeShare(meta);
@@ -289,6 +308,13 @@ export class StorageNode {
       if (a.usage + bytes > this.config.quotaBytes) throw new HttpError(507, 'Storage quota reached on this node');
       a.usage += bytes;
       await this.kv.putJSON(`account/${owner}`, a);
+    });
+  }
+
+  async refund(owner, bytes) {
+    await this.locked(`account/${owner}`, async () => {
+      const a = await this.kv.getJSON(`account/${owner}`);
+      if (a) { a.usage = Math.max(0, a.usage - bytes); await this.kv.putJSON(`account/${owner}`, a); }
     });
   }
 
@@ -461,6 +487,10 @@ export class StorageNode {
 }
 
 function checkId(id) { if (!ID.test(id)) throw new HttpError(400, 'Bad id'); }
+function validKdf(k) {
+  return k !== null && typeof k === 'object' && k.alg === 'argon2id' && /^[A-Za-z0-9_-]{22}$/.test(k.salt)
+    && [k.m, k.t, k.p].every((n) => Number.isSafeInteger(n) && n > 0 && n <= 4194304) && JSON.stringify(k).length <= 256;
+}
 /** Share packages start with [format version 1, has PIN]. */
 const hasPin = (bytes) => bytes.length > 1 && bytes[0] === 1 && bytes[1] === 1;
 function equalText(a, b) {

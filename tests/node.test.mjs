@@ -4,13 +4,16 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import http from 'node:http';
 import { createServer } from '../node/server.mjs';
+import { createAccount } from '../web/src/core/account.mjs';
+import { newMembership } from '../web/src/core/membership.mjs';
 import { Vault } from '../web/src/core/vault.mjs';
 import { signedString, StorageNode, MemoryKV } from '../web/src/node/core.mjs';
 import { fetchShare } from '../web/src/core/sync.mjs';
 import { sealShare, openShare, pinProof, pinProofHash } from '../web/src/share/package.mjs';
 import { sign } from '../web/src/lib/crypto.mjs';
-import { b64url } from '../web/src/lib/bytes.mjs';
+import { b64url, utf8, randomId } from '../web/src/lib/bytes.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
 const cleanup = [];
@@ -98,6 +101,67 @@ test('PIN shares stored by an older node fail closed with a clear message', asyn
   assert.equal(pinned.status, 410);
   assert.match(pinned.json.error, /older version/);
   assert.equal((await n.handle({ method: 'GET', path: '/v1/shares/legacyOpenShare001' })).status, 200);
+});
+
+test('quota counts account records and membership documents, and delete does not reset it', async () => {
+  const n = new StorageNode({ kv: new MemoryKV(), config: { quotaBytes: 64 * 1024 } });
+  const { session: s, record } = await createAccount({ passphrase: 'p', kdf: FAST });
+  const call = async (method, path, body) => {
+    const bytes = body === undefined ? new Uint8Array() : utf8(JSON.stringify(body));
+    const t = Date.now();
+    const sig = b64url(await sign(s.signer, await signedString(method, path, t, bytes)));
+    return n.handle({ method, path, headers: { authorization: `EH1 acct=${s.acct},t=${t},sig=${sig}` }, body: bytes });
+  };
+  const account = (extra) => ({ signPub: s.signPub, boxPub: s.boxPub, authHash: 'A'.repeat(43), kdf: record.kdf, header: record.header, ...extra });
+  assert.equal((await call('PUT', `/v1/accounts/${s.acct}`, account({ kdf: { junk: 'A'.repeat(1000000) } }))).status, 400);
+  assert.equal((await call('PUT', `/v1/accounts/${s.acct}`, account({ boxPub: 'B'.repeat(5000) }))).status, 400);
+  assert.equal((await call('PUT', `/v1/accounts/${s.acct}`, account())).status, 201);
+  const usage = async () => (await n.kv.getJSON(`account/${s.acct}`)).usage;
+  const registered = await usage();
+  assert.ok(registered >= record.header.c.length, 'the sealed keyring counts');
+  const id = randomId(16);
+  assert.equal((await call('PUT', `/v1/spaces/${id}`, await newMembership(s, id, 'person', []))).status, 201);
+  assert.ok(await usage() >= registered + 16 * 1024, 'a profile counts its membership, with room to remove people later');
+  const op = async () => {
+    const env = { v: 1, space: id, id: randomId(16), epoch: 1, author: s.acct, c: 'B'.repeat(20000) };
+    env.sig = b64url(await sign(s.signer, `EHop1|${id}|${env.id}|1|${s.acct}|${env.c}`));
+    return (await call('POST', `/v1/spaces/${id}/ops`, { ops: [env] })).status;
+  };
+  assert.deepEqual([await op(), await op(), await op()], [200, 200, 507]);
+  const full = await usage();
+  assert.equal((await call('DELETE', `/v1/accounts/${s.acct}`)).status, 409, 'profiles must be deleted first');
+  assert.equal(await usage(), full);
+  assert.ok(full <= 64 * 1024);
+});
+
+/** Send the headers of a request with a body that never arrives; resolves with the status, or 'waiting'. */
+function partialRequest(url, method, path, headers) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url + path, { method, headers }, (res) => { res.resume(); resolve(res.statusCode); req.destroy(); });
+    req.on('error', (err) => (err.code === 'ECONNRESET' ? null : reject(err)));
+    req.write('x');
+    setTimeout(() => { resolve('waiting'); req.destroy(); }, 1500);
+  });
+}
+
+test('request bodies are limited per route before any of it is read', async () => {
+  const { url } = await node();
+  const mb = (n) => String(n * 1024 * 1024);
+  assert.equal(await partialRequest(url, 'PUT', '/v1/shares/abcdefghijklmnop', { 'content-length': mb(100) }), 413);
+  assert.equal(await partialRequest(url, 'POST', '/v1/accounts/abcdefghijklmnopqrstuv/inbox', { 'content-length': mb(1) }), 413);
+  assert.equal(await partialRequest(url, 'PUT', '/v1/spaces/abcdefghijklmnop/blobs/abc', { 'content-length': mb(2) }), 413);
+  assert.equal(await partialRequest(url, 'PUT', '/v1/shares/abcdefghijklmnop', { 'content-length': mb(10) }), 401, 'large uploads need a known account first');
+});
+
+test('behind a trusted proxy, rate limits key on the client address it reports', async () => {
+  const statuses = async (base, ips) => {
+    const out = [];
+    for (const ip of ips) out.push((await fetch(`${base}/v1/info`, { headers: { 'x-forwarded-for': `198.51.100.9, ${ip}` } })).status);
+    return out;
+  };
+  const a = '203.0.113.1', b = '203.0.113.2';
+  assert.deepEqual(await statuses((await node({ rateLimit: 2, trustProxy: true })).url, [a, a, a, b]), [200, 200, 429, 200]);
+  assert.deepEqual(await statuses((await node({ rateLimit: 2 })).url, [a, a, b]), [200, 200, 429], 'off by default: the header is ignored');
 });
 
 test('managers can add helpers but not other managers; owners can', async () => {

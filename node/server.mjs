@@ -28,11 +28,34 @@ const MIME = {
   '.png': 'image/png', '.webp': 'image/webp', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8',
 };
 
-export function createServer({ dataDir, app, allowOrigin = '*', log = false, rateLimit = 1200, ...config }) {
+const KiB = 1024, MiB = 1024 * KiB;
+
+export function createServer({ dataDir, app, allowOrigin = '*', log = false, rateLimit = 1200, trustProxy = false, ...config }) {
   const node = new StorageNode({ kv: new FsKV(resolve(dataDir)), config: { ...config, onError: (e) => console.error(e) } });
   const appRoot = app ? resolve(app) : null;
   const buckets = new Map();
-  const maxBody = node.config.maxShareBytes + 1024 * 1024;
+
+  // Behind a reverse proxy every request arrives from the proxy. With trustProxy the client is the last
+  // address the proxy added to X-Forwarded-For; only turn it on when the node is reachable only through it.
+  const clientAddress = (req) => (trustProxy && String(req.headers['x-forwarded-for'] || '').split(',').pop().trim()) || req.socket.remoteAddress || '';
+
+  /** The largest body a route accepts, decided from the method and path before any of it is read. */
+  function bodyLimit(method, pathname) {
+    const [, , area, , sub, item] = pathname.split('/');
+    if (area === 'shares' && !sub && method === 'PUT') return node.config.maxShareBytes;
+    if (area === 'accounts' && sub === 'inbox') return node.config.inboxMessageBytes;
+    if (area === 'accounts' && !sub && method === 'PUT') return 3 * MiB; // sealed keyring up to 2 MiB
+    if (area === 'spaces' && !sub && method === 'PUT') return 4 * MiB; // membership document
+    if (area === 'spaces' && sub === 'ops') return 16 * MiB;
+    if (area === 'spaces' && sub === 'blobs') return item ? 300 * KiB : MiB; // one 256 KiB chunk, or a hash list
+    return 64 * KiB;
+  }
+
+  /** Before reading a large body, the request must name an account this node knows. */
+  async function knownSigner(req) {
+    const acct = /^EH1 acct=([A-Za-z0-9_-]{22}),/.exec(req.headers.authorization || '')?.[1];
+    return Boolean(acct && await node.kv.has(`account/${acct}`));
+  }
 
   function allowed(ip) {
     const now = Date.now();
@@ -40,7 +63,8 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
     b.tokens = Math.min(rateLimit, b.tokens + ((now - b.at) / 60000) * rateLimit);
     b.at = now;
     buckets.set(ip, b);
-    if (buckets.size > 10000) buckets.clear();
+    if (buckets.size > 10000) for (const [k, v] of buckets) if (now - v.at > 60000) buckets.delete(k); // idle a minute: full again
+    if (buckets.size > 100000) buckets.clear();
     if (b.tokens < 1) return false;
     b.tokens -= 1;
     return true;
@@ -56,12 +80,12 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
     if (req.headers['access-control-request-private-network'] === 'true') res.setHeader('Access-Control-Allow-Private-Network', 'true');
   }
 
-  async function readBody(req) {
+  async function readBody(req, limit) {
     const chunks = [];
     let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > maxBody) throw Object.assign(new Error('Body too large'), { status: 413 });
+      if (size > limit) throw Object.assign(new Error('Body too large'), { status: 413 });
       chunks.push(chunk);
     }
     const buf = Buffer.concat(chunks);
@@ -96,8 +120,13 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
         res.setHeader('Cache-Control', 'no-store');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (req.method === 'OPTIONS') { res.writeHead(204).end(); return; }
-        if (!allowed(req.socket.remoteAddress || '')) { res.writeHead(429, { 'Content-Type': 'application/json' }).end('{"error":"Too many requests"}'); return; }
-        const out = await node.handle({ method: req.method, path: url.pathname + url.search, headers: req.headers, body: await readBody(req) });
+        if (!allowed(clientAddress(req))) { res.writeHead(429, { 'Content-Type': 'application/json' }).end('{"error":"Too many requests"}'); return; }
+        const limit = bodyLimit(req.method, url.pathname);
+        const refuse = (status, error) => res.writeHead(status, { 'Content-Type': 'application/json', Connection: 'close' }).end(JSON.stringify({ error }));
+        if (Number(req.headers['content-length'] || 0) > limit) { refuse(413, 'Body too large'); return; }
+        // Registration is the one large body that comes from an account the node does not know yet.
+        if (limit > MiB && !url.pathname.startsWith('/v1/accounts/') && !await knownSigner(req)) { refuse(401, 'Signed request from a registered account required'); return; }
+        const out = await node.handle({ method: req.method, path: url.pathname + url.search, headers: req.headers, body: await readBody(req, limit) });
         for (const [k, v] of Object.entries(out.headers || {})) res.setHeader(k, v);
         if (out.bytes) res.writeHead(out.status, { 'Content-Type': 'application/octet-stream' }).end(out.bytes);
         else res.writeHead(out.status, { 'Content-Type': 'application/json' }).end(JSON.stringify(out.json));
@@ -126,17 +155,18 @@ function main() {
       app: { type: 'string', default: env.EH_APP || '' },
       'allow-origin': { type: 'string', default: env.EH_ALLOW_ORIGIN || '*' },
       log: { type: 'boolean', default: env.EH_LOG === '1' },
+      'trust-proxy': { type: 'boolean', default: env.EH_TRUST_PROXY === '1' },
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) {
-    console.log('Usage: node node/server.mjs [--port 8787] [--host 127.0.0.1] [--data DIR] [--app web] [--registration open|code --code SECRET] [--quota-mb 2048] [--log]');
+    console.log('Usage: node node/server.mjs [--port 8787] [--host 127.0.0.1] [--data DIR] [--app web] [--registration open|code --code SECRET] [--quota-mb 2048] [--trust-proxy] [--log]');
     return;
   }
   if (!['open', 'code'].includes(values.registration)) throw new Error('--registration must be open or code');
   if (values.registration === 'code' && !values.code.length) throw new Error('--registration code needs at least one --code');
   const server = createServer({
-    dataDir: values.data, app: values.app || null, allowOrigin: values['allow-origin'], log: values.log,
+    dataDir: values.data, app: values.app || null, allowOrigin: values['allow-origin'], log: values.log, trustProxy: values['trust-proxy'],
     name: values.name, registration: values.registration, registrationCodes: values.code,
     quotaBytes: Number(values['quota-mb']) * 1024 * 1024,
   });

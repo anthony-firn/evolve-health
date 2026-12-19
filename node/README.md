@@ -50,6 +50,7 @@ itself (`--app web`) to avoid the prompt.
 | `--code SECRET` (repeatable) | `EH_CODES` (comma-separated) | | registration codes |
 | `--quota-mb` | `EH_QUOTA_MB` | 2048 | storage per account (profiles they own plus their shares) |
 | `--allow-origin` | `EH_ALLOW_ORIGIN` | * | CORS origin; requests are signed, so `*` is safe |
+| `--trust-proxy` | `EH_TRUST_PROXY=1` | off (on in `compose.yml`) | rate-limit by the client address in `X-Forwarded-For`; only when the node is reachable through your proxy alone |
 | `--log` | `EH_LOG=1` | off | log method, route and status (never bodies or addresses) |
 
 A node for your family can stay `open` on a private Tailscale address. For a node on the public
