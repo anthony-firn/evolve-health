@@ -49,7 +49,7 @@ itself (`--app web`) to avoid the prompt.
 | `--registration open\|code` | `EH_REGISTRATION` | open | `code` requires a code for new accounts |
 | `--code SECRET` (repeatable) | `EH_CODES` (comma-separated) | | registration codes |
 | `--quota-mb` | `EH_QUOTA_MB` | 2048 | storage per account (profiles they own plus their shares) |
-| `--inflight-mb` | `EH_INFLIGHT_MB` | 256 | request body bytes held at once, counted as they arrive; one client address or account may hold a quarter, which is also the largest body taken; over it the node answers 503 with `Retry-After` |
+| `--inflight-mb` | `EH_INFLIGHT_MB` | 256 | request body bytes held at once, counted as they arrive; one client address may hold a quarter, so the node refuses to start below 256, where a quarter would not fit a 64 MiB share; over it the node answers 503 with `Retry-After` |
 | `--allow-origin` | `EH_ALLOW_ORIGIN` | * | CORS origin; requests are signed, so `*` is safe |
 | `--trust-proxy` | `EH_TRUST_PROXY=1` | off (on in `compose.yml`) | rate limits and per-address upload limits use the client address in `X-Forwarded-For` (otherwise everyone behind the proxy shares one); only when the node is reachable through your proxy alone |
 | `--log` | `EH_LOG=1` | off | log method, route and status (never bodies or addresses) |

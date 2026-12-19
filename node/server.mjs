@@ -11,7 +11,7 @@ import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve, join, extname, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { StorageNode, NODE_VERSION } from '../web/src/node/core.mjs';
+import { StorageNode, NODE_VERSION, DEFAULT_CONFIG } from '../web/src/node/core.mjs';
 import { FsKV } from './fs-kv.mjs';
 
 export const APP_CSP = [
@@ -35,8 +35,9 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
   const node = new StorageNode({ kv: new FsKV(resolve(dataDir)), config: { ...config, onError: (e) => console.error(e) } });
   const appRoot = app ? resolve(app) : null;
   const buckets = new Map();
-  // Bytes of request bodies received and not yet done with: in total (key ''), and per client address and
-  // per account named in the request, each of which may hold a quarter of the total. Counted as they arrive.
+  // Bytes of request bodies received and not yet done with: in total (key ''), and per client address, which
+  // may hold a quarter of the total. Counted as they arrive. Not per account: the account a request names is
+  // not verified until its body is read, so anyone could charge another person's account.
   const inflight = new Map();
   const perClient = inflightBytes / 4;
   const capOf = (key) => (key ? perClient : inflightBytes);
@@ -150,8 +151,7 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
         // Registration is the one large body that comes from an account the node does not know yet.
         if (limit > MiB && !url.pathname.startsWith('/v1/accounts/') && !await knownSigner(req)) { refuse(401, 'Signed request from a registered account required'); return; }
         // Nothing is set aside for a body before its bytes arrive, but one that cannot fit now is refused unread.
-        const acct = /^EH1 acct=([A-Za-z0-9_-]{22}),/.exec(req.headers.authorization || '')?.[1];
-        held.keys = ['', `ip:${clientAddress(req)}`, ...(acct ? [`acct:${acct}`] : [])];
+        held.keys = ['', `ip:${clientAddress(req)}`];
         const size = Number(req.headers['content-length'] || 0) || (req.headers['transfer-encoding'] ? 1 : 0);
         if (size && held.keys.some((k) => (inflight.get(k) || 0) + size > capOf(k))) throw busy();
         const out = await node.handle({ method: req.method, path: url.pathname + url.search, headers: req.headers, body: await readBody(req, limit, held) });
@@ -176,9 +176,10 @@ export function createServer({ dataDir, app, allowOrigin = '*', log = false, rat
   return server;
 }
 
-function main() {
+export function main(args = process.argv.slice(2)) {
   const env = process.env;
   const { values } = parseArgs({
+    args,
     options: {
       port: { type: 'string', default: env.EH_PORT || '8787' },
       host: { type: 'string', default: env.EH_HOST || '127.0.0.1' },
@@ -201,6 +202,10 @@ function main() {
   }
   if (!['open', 'code'].includes(values.registration)) throw new Error('--registration must be open or code');
   if (values.registration === 'code' && !values.code.length) throw new Error('--registration code needs at least one --code');
+  // A quarter of --inflight-mb is the most one client address may hold, so it is also the largest body taken:
+  // it must fit a share of the size /v1/info states, the largest body clients send.
+  const leastInflightMb = (4 * DEFAULT_CONFIG.maxShareBytes) / MiB;
+  if (!(Number(values['inflight-mb']) >= leastInflightMb)) throw new Error(`--inflight-mb must be at least ${leastInflightMb}: one client address may hold a quarter of it, and a quarter must fit the largest upload, a ${DEFAULT_CONFIG.maxShareBytes / MiB} MiB share`);
   const server = createServer({
     dataDir: values.data, app: values.app || null, allowOrigin: values['allow-origin'], log: values.log, trustProxy: values['trust-proxy'],
     name: values.name, registration: values.registration, registrationCodes: values.code,

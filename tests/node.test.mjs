@@ -356,8 +356,8 @@ function upload(url, path, size, { from = '203.0.113.1', acct, first = 1 } = {})
   return { res, status: async () => (await res)?.statusCode ?? 'reset', send: (n) => req.write('x'.repeat(n)), end: (n) => req.end('x'.repeat(n)), abort: () => req.destroy() };
 }
 
-test('body bytes count as they arrive, in total and per client address and account; finished, failed and aborted uploads free theirs', { timeout: 20000 }, async () => {
-  const { url, server } = await node({ inflightBytes: 400 * KiB, trustProxy: true }); // a quarter, 100 KiB, per address and per account
+test('body bytes count as they arrive, in total and per client address; finished, failed and aborted uploads free theirs', { timeout: 20000 }, async () => {
+  const { url, server } = await node({ inflightBytes: 400 * KiB, trustProxy: true }); // a quarter, 100 KiB, per address
   const path = '/v1/accounts/abcdefghijklmnopqrstuv'; // registration: read without a known account
   const total = () => server.inflight()[''] || 0;
   const ip = (n) => `203.0.113.${n}`;
@@ -378,11 +378,8 @@ test('body bytes count as they arrive, in total and per client address and accou
     const c = upload(url, path, 90 * KiB, { from: ip(3), acct: 'AAAAAAAAAAAAAAAAAAAAAA', first: 80 * KiB });
     await until(() => total() === 130 * KiB, 'the account upload');
     const d = upload(url, path, 30 * KiB, { from: ip(4), acct: 'AAAAAAAAAAAAAAAAAAAAAA', first: 0 });
-    assert.equal(await d.status(), 503, 'one account over its quarter, from any address');
-    d.abort();
-    const e = upload(url, path, 30 * KiB, { from: ip(4), acct: 'BBBBBBBBBBBBBBBBBBBBBB', first: 0 });
-    e.end(30 * KiB);
-    assert.equal(await e.status(), 400);
+    d.end(30 * KiB);
+    assert.equal(await d.status(), 400, 'the account another address names is not charged for its bytes');
 
     const f = upload(url, path, 100 * KiB, { from: ip(5), first: 100 * KiB - 1 });
     const g = upload(url, path, 100 * KiB, { from: ip(6), first: 100 * KiB - 1 });
@@ -426,11 +423,10 @@ test('stalled uploads without a valid signature hold only the bytes they sent; o
   await v.addNode(url);
   await v.syncAll();
   const port = Number(new URL(url).port);
-  const sockets = [], answers = [];
+  const sockets = [];
   const open = (bytes) => new Promise((resolve) => {
     const s = net.connect(port, '127.0.0.1', () => { s.write(bytes); resolve(); });
     s.on('error', () => {});
-    s.once('data', (d) => answers.push(String(d).split('\r\n')[0]));
     sockets.push(s);
   });
   // The three ways a review found to hold the old limit, each sending one byte of its body and then nothing:
@@ -440,20 +436,16 @@ test('stalled uploads without a valid signature hold only the bytes they sent; o
   await open(`POST /v1/spaces/x/blobs HTTP/1.1\r\n${stranger}\r\nContent-Length: 1048576\r\n\r\nx`);
   // bodies of unknown length on the 1 MiB route, from no account;
   for (let i = 0; i < 256; i++) await open(`POST /v1/spaces/x/blobs HTTP/1.1\r\n${stranger}\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r\n`);
-  // and 64 MiB shares naming a known account with a bogus signature, from four more addresses. Each declares all
-  // that one account may hold, so once the first holds its byte the other three are refused unread.
+  // and 64 MiB shares naming a known account with a bogus signature, from four more addresses.
   for (let i = 0; i < 4; i++) await open(`PUT /v1/shares/AAAAAAAAAAAAAAAAAAAAA${i} HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 198.51.100.${i}\r\nAuthorization: EH1 acct=${v.session.acct},t=0,sig=x\r\nContent-Length: 67108864\r\n\r\nx`);
-  await until(() => answers.length === 3, 'the three shares over the account quarter to be refused');
-  assert.deepEqual(answers, Array(3).fill('HTTP/1.1 503 Service Unavailable'));
-  await until(() => server.inflight()[''] === 85 + 1 + 256 + 1, 'every stalled body to be counted');
+  await until(() => server.inflight()[''] === 85 + 1 + 256 + 4, 'every stalled body to be counted');
 
   const space = await v.createProfile({ kind: 'person', name: 'Uma' });
   await space.put('note', { title: 'still syncing' });
   await v.syncAll();
   assert.equal(v.nodeStatus.get(url).ok, true, v.nodeStatus.get(url).error);
   assert.ok(await v.publishShare(url, new Uint8Array(8 * MiB), Date.now() + 60000), 'a large upload from the account they name');
-  assert.equal(server.inflight()[''], 343, 'what they hold is what they sent');
-  assert.equal(answers.length, 3, 'the stalled uploads are still waiting');
+  assert.equal(server.inflight()[''], 346, 'what they hold is what they sent');
 
   const original = console.error;
   console.error = () => {}; // each dropped upload is logged
@@ -463,6 +455,41 @@ test('stalled uploads without a valid signature hold only the bytes they sent; o
   } finally {
     console.error = original;
   }
+});
+
+test('an upload that names someone else\'s account, with no valid signature, does not hold up that account\'s uploads', { timeout: 20000 }, async () => {
+  const { url, server } = await node({ inflightBytes: 8 * MiB, trustProxy: true }); // a quarter is 2 MiB
+  const v = await person('Vic');
+  await v.addNode(url);
+  const space = await v.createProfile({ kind: 'person', name: 'Vic' });
+  await v.syncAll();
+  assert.equal(v.nodeStatus.get(url).ok, true);
+  // From another address: a 2 MiB share naming Vic's account, all but 40 bytes sent, then nothing.
+  const s = net.connect(Number(new URL(url).port), '127.0.0.1');
+  s.on('error', () => {});
+  let answer = '';
+  s.on('data', (d) => { answer += d; });
+  s.write(`PUT /v1/shares/AAAAAAAAAAAAAAAAAAAAAA HTTP/1.1\r\nHost: x\r\nX-Forwarded-For: 203.0.113.66\r\nAuthorization: EH1 acct=${v.session.acct},ts=0,sig=x\r\nContent-Length: ${2 * MiB}\r\n\r\n`);
+  s.write(Buffer.alloc(2 * MiB - 40, 97));
+  await until(() => server.inflight()[''] === 2 * MiB - 40, 'the stalled share to be counted');
+  await space.put('note', { title: 'my new note' });
+  await v.syncAll();
+  assert.equal(v.nodeStatus.get(url).ok, true, v.nodeStatus.get(url).error);
+  assert.equal(answer, '', 'the stalled share is still waiting');
+  const original = console.error;
+  console.error = () => {}; // the dropped upload is logged
+  try {
+    s.destroy();
+    await until(() => !server.inflight()[''], 'the closed connection to free its bytes');
+  } finally {
+    console.error = original;
+  }
+});
+
+test('the node refuses to start with an in-flight limit too small for the largest upload', async () => {
+  const { main } = await import('../node/server.mjs');
+  assert.throws(() => main(['--inflight-mb', '255']), { message: '--inflight-mb must be at least 256: one client address may hold a quarter of it, and a quarter must fit the largest upload, a 64 MiB share' });
+  assert.throws(() => main(['--inflight-mb', 'lots']), /at least 256/);
 });
 
 test('a body that stops arriving is dropped after the idle time and frees what it held; a slow one is read', async () => {
