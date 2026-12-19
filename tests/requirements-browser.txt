@@ -1,0 +1,7 @@
+# Python packages for tests/browser_test.py, pinned with the SHA-256 of each wheel for CPython 3.12 on
+# Linux x86-64 (the CI runner). Hashes from PyPI (pypi.org/pypi/<name>/<version>/json), 2026-12-19.
+# python -m pip install --require-hashes --only-binary :all: -r tests/requirements-browser.txt
+playwright==1.65.3 \
+    --hash=sha256:e1615b0858acfc20ca2b81bfdb74a0792a5e614889f296300d222446a55a77bf
+greenlet==3.5.6 \
+    --hash=sha256:975736b002ed080d124cf81a79cb7e05cb26d6b3f5c7a7b651c0fcce70353aa1

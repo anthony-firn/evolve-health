@@ -112,5 +112,5 @@ jobs:
         with:
           python-version: '3.12'
       # The test drives the runner's preinstalled Google Chrome, so no browser download is needed.
-      - run: python -m pip install playwright==1.65.3
+      - run: 'python -m pip install --require-hashes --only-binary :all: -r tests/requirements-browser.txt'
       - run: python tests/browser_test.py

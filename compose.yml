@@ -19,7 +19,9 @@ services:
       - "127.0.0.1:8787:8787"
 
   caddy:
-    image: caddy:2
+    # Pinned by digest (resolved 2026-12-19 from the Docker Hub registry API: caddy:2 = caddy:2.11.9). Caddy
+    # updates arrive with this file; to take a newer one sooner, replace both with the current caddy:2.
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
     profiles: ["https"]
     restart: unless-stopped
     depends_on: [evolve-health]
