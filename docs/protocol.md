@@ -103,7 +103,8 @@ their PIN can be guessed offline (1,000,000 Argon2id runs).
 
 Authenticated requests send
 `Authorization: EH1 acct=<acct>,t=<ms>,sig=<Ed25519("EH1\nMETHOD\npath?query\nt\nbase64url(SHA-256(body)))>`;
-the node accepts timestamps within 5 minutes.
+the node accepts timestamps within 5 minutes, and a signature on anything but a GET only once. The string
+does not name the node, so another node holding the same account would accept it within that time.
 
 | Method and path | Who | |
 |---|---|---|

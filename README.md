@@ -89,7 +89,8 @@ recipient from keeping what you gave them. See [SECURITY.md](SECURITY.md) for th
   author. The newest operation per record wins (hybrid logical clock), so devices and nodes can exchange
   operations in any order and converge.
 - A signed membership document says who can read or write a profile and carries each member's copy of the
-  profile keys, wrapped to their X25519 key. Nodes enforce it and clients verify it.
+  profile keys, wrapped to their X25519 key. Nodes enforce roles on requests; clients verify the document
+  and check every operation's author against it, including when a viewer's or removed member's write access ended.
 - Files are split into 256 KiB chunks, each encrypted with a per-file key and stored by its hash.
 - Shares are compressed, padded and encrypted with a fresh key that travels only in the link's `#fragment`.
 

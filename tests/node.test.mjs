@@ -134,6 +134,24 @@ test('quota counts account records and membership documents, and delete does not
   assert.ok(full <= 64 * 1024);
 });
 
+test('a node refuses a signed change it has already seen; reads may repeat', async () => {
+  const n = new StorageNode({ kv: new MemoryKV() });
+  const { session: s, record } = await createAccount({ passphrase: 'p', kdf: FAST });
+  const signed = async (method, path, body) => {
+    const bytes = body === undefined ? new Uint8Array() : utf8(JSON.stringify(body));
+    const t = Date.now();
+    const sig = b64url(await sign(s.signer, await signedString(method, path, t, bytes)));
+    return { method, path, headers: { authorization: `EH1 acct=${s.acct},t=${t},sig=${sig}` }, body: bytes };
+  };
+  const put = await signed('PUT', `/v1/accounts/${s.acct}`, { signPub: s.signPub, boxPub: s.boxPub, authHash: 'A'.repeat(43), kdf: record.kdf, header: record.header });
+  assert.equal((await n.handle(put)).status, 201);
+  const again = await n.handle(put);
+  assert.equal(again.status, 401);
+  assert.match(again.json.error, /already used/);
+  const read = await signed('GET', `/v1/accounts/${s.acct}/inbox`);
+  assert.deepEqual([(await n.handle(read)).status, (await n.handle(read)).status], [200, 200]);
+});
+
 /** Send the headers of a request with a body that never arrives; resolves with the status, or 'waiting'. */
 function partialRequest(url, method, path, headers) {
   return new Promise((resolve, reject) => {

@@ -49,6 +49,7 @@ export class StorageNode {
     this.config = { ...DEFAULT_CONFIG, ...config };
     this.locks = new Map();
     this.lastSweep = 0;
+    this.usedSignatures = new Map(); // signature -> when its timestamp stops being accepted
   }
 
   /** Serialize work per key (appends and usage counters must not interleave). */
@@ -135,6 +136,14 @@ export class StorageNode {
     const key = pub || account?.signPub;
     if (!key) throw new HttpError(401, 'Unknown account on this node');
     if (!await verify(key, sig, await signedString(ctx.method, ctx.path, t, ctx.body))) throw new HttpError(401, 'Bad request signature');
+    // A signed change is accepted once. Clients sign every request afresh; reads may repeat, since two
+    // identical reads in the same millisecond carry the same signature.
+    if (ctx.method !== 'GET') {
+      if (this.usedSignatures.has(sig)) throw new HttpError(401, 'This signed request was already used');
+      const now = this.now();
+      if (this.usedSignatures.size > 10000) for (const [s, until] of this.usedSignatures) if (until < now) this.usedSignatures.delete(s);
+      this.usedSignatures.set(sig, Number(t) + this.config.clockSkewMs);
+    }
     return { acct, account };
   }
 
