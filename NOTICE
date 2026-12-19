@@ -31,7 +31,7 @@ MIT License, for every crate above except subtle:
   block-buffer           Copyright (c) 2018-2019 The RustCrypto Project Developers
   crypto-common          Copyright (c) 2021 RustCrypto Developers
   digest                 Copyright (c) 2017 Artyom Pavlov
-  generic-array          Copyright (c) 2015 Bartlomiej Kaminski
+  generic-array          Copyright (c) 2015 Bartłomiej Kamiński
   password-hash          Copyright (c) 2020-2023 RustCrypto Developers
   rand_core              Copyright 2018 Developers of the Rand project
                          Copyright (c) 2014 The Rust Project Developers
