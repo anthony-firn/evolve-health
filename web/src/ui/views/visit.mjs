@@ -40,7 +40,7 @@ export async function recorder(app, space, rid) {
       if (s === 'available') speech.append(icon('check', { size: 16 }), ' Live transcript is on. The browser reports that it turns speech into text on this device, and Evolve Health never sends audio to an online transcription service.');
       else if (s === 'downloadable') speech.append(icon('download', { size: 16 }), ' This browser can transcribe on the device after a one-time download of its speech model. ',
         button('Download it', async () => { try { await installLocalSpeech(); speechState = 'available'; fill(speech, icon('check', { size: 16 }), ' Ready: live transcript is on.'); } catch { toast('The browser did not install it', 'error'); } }, { small: true }));
-      else speech.append(icon('lock', { size: 16 }), ' Live transcript is off. This browser does not offer transcription on the device, and Evolve Health does not send audio online to be transcribed. The recording still saves, and you can add a transcript afterwards (for example from your phone’s recorder app).');
+      else speech.append(icon('lock', { size: 16 }), ' Live transcript is off. This browser did not report transcription on the device for your language, and Evolve Health does not send audio online to be transcribed. The recording still saves, and you can add a transcript afterwards (for example from your phone’s recorder app).');
     });
     start.addEventListener('click', () => {
       Object.assign(setup, { type: type.value, provider: provider.value.trim(), reason: reason.value.trim() });

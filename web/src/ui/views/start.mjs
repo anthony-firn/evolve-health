@@ -26,7 +26,7 @@ function welcome(accounts) {
   return h('div.page.welcome',
     inviteBanner(),
     h('section.hero',
-      h('h1', 'All your health records in one place, and only you hold the key.'),
+      h('h1', 'All your health records in one place, encrypted with keys you hold.'),
       h('p.lead', 'For you, your family and your pets. Keep visits, medicines, test results and documents together, give each doctor, dentist, vet or pharmacy exactly what they need, and let the people who care for you help.'),
       h('div.hero-actions',
         button('Create your free vault', () => go('#/create'), { kind: 'primary big', iconName: 'plus' }),

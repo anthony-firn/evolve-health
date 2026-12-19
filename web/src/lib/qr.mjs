@@ -1,8 +1,9 @@
 // Derived from Project Nayuki's QR Code generator library, TypeScript/JavaScript version (release
 // 1.8.0 or earlier), https://github.com/nayuki/QR-Code-generator. Copyright (c) Project Nayuki.
-// MIT License; the full notice is in NOTICE. The error correction tables, the raw module count, the
-// Reed-Solomon arithmetic, block interleaving, function patterns, codeword placement and the masks
-// follow that code; the byte-mode data assembly is reduced and the penalty score is written apart.
+// MIT License; the full notice is in NOTICE (served with the app as NOTICE.txt). The error correction
+// tables, the raw module count, the Reed-Solomon arithmetic, block interleaving, function patterns,
+// codeword placement and the masks follow that code; the byte-mode data assembly is reduced and the
+// penalty score is written apart.
 // QR Code Model 2 encoder (ISO/IEC 18004), byte mode, versions 1–40. Returns a boolean matrix;
 // ui/qr-svg.mjs draws it. Tested module-for-module against the `qrcode` npm package.
 

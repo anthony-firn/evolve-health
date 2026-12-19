@@ -42,9 +42,10 @@ not a medical device and gives no medical advice.
   code before approval. Removing someone rotates the profile key.
 - **Record appointments.** With everyone's consent, record a visit, tap to mark medicine changes,
   instructions, follow-ups and questions, and keep the audio encrypted with the visit. Live transcription
-  runs only when the browser can do it on the device (Chrome's on-device Web Speech); otherwise import a
-  transcript from your phone's recorder (.txt, .vtt, .srt, Whisper .json). Sentences about medicines,
-  follow-ups, tests and warning signs are highlighted by word matching, each linked to its moment in the recording.
+  runs only when the browser reports that it can do it on the device (Chrome's on-device Web Speech);
+  Evolve Health cannot verify what a browser does internally. Otherwise import a transcript from your
+  phone's recorder (.txt, .vtt, .srt, Whisper .json). Sentences about medicines, follow-ups, tests and
+  warning signs are highlighted by word matching, each linked to its moment in the recording.
 - **Import what you already have.** Patient-portal downloads (C-CDA XML and MyChart-style ZIPs), SMART
   Health Cards (vaccine QR cards, with optional issuer-signature checking), FHIR R4 JSON/NDJSON, PDFs and photos.
 - **Export everything** as FHIR R4, or as an encrypted backup file.
@@ -97,7 +98,8 @@ recipient from keeping what you gave them. See [SECURITY.md](SECURITY.md) for th
   profile keys, wrapped to their X25519 key. Nodes enforce roles on requests; clients verify the document
   and check every operation's author against it, including when a viewer's or removed member's write access ended.
 - Files are split into 256 KiB chunks, each encrypted with a per-file key and stored by its hash.
-- Shares are compressed, padded and encrypted with a fresh key that travels only in the link's `#fragment`.
+- Shares are compressed, padded and encrypted with a fresh key that is never sent to a node (it travels in
+  the link's `#fragment`, or in the share code for a file).
 
 Details: [docs/protocol.md](docs/protocol.md).
 

@@ -49,5 +49,8 @@ test('the 5-try PIN limit is described as a promise of the node, not of the link
 
 test('the served app carries an exact copy of NOTICE, which holds the MIT notice for the QR encoder', async () => {
   const read = (file) => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
-  assert.equal(await read('web/NOTICE.txt'), await read('NOTICE'));
+  const notice = await read('NOTICE');
+  assert.equal(await read('web/NOTICE.txt'), notice);
+  assert.match(notice, /Copyright \(c\) Project Nayuki/);
+  assert.match(notice, /Permission is hereby granted/);
 });

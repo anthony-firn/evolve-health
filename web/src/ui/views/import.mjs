@@ -87,7 +87,7 @@ export async function view(app, space) {
               if (ok) for (const r of result.records) if (r.data.source?.issuer === card.issuer) r.data.source.verified = true;
             } catch { status.textContent = 'Could not reach the issuer to check.'; }
           }, { small: true }),
-          h('p.hint', 'Checking downloads the issuer’s public key, which tells the issuer that someone checked a card, and from what network address. The card itself is not sent.')));
+          h('p.hint', 'Checking downloads the issuer’s public key, which tells the issuer that someone checked a card, from what network address, and the web address of this copy of the app. The card itself is not sent.')));
       }),
       missing.length && !otherPerson ? h('section.panel', h('label.check', fillBox, ` Fill in missing ${pk === 'pet' ? 'pet' : 'profile'} details: `, missing.map(([k, v]) => `${PROFILE_FIELDS[pk].find((f) => f.k === k).label}: ${v}`).join(', '))) : null,
       [...groups.entries()].map(([kind, list]) => h('section.panel', h('h2', `${pluralFor(kind, pk)} (${list.length})`),
