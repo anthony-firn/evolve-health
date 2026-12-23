@@ -28,6 +28,8 @@ export async function view(app, space) {
   const requests = vault.requests().filter((r) => r.space === space.id);
   const nodes = space.membership.nodes || [];
   const name = space.profile.name || 'this profile';
+  const upgrade = canManage ? await vault.keyUpgrade(space).catch(() => null) : null;
+  const waiting = (upgrade?.waiting || []).map((acct) => members.find((m) => m.acct === acct)?.name || 'Someone');
 
   const roleSelect = (m) => {
     const sel = h('select', { 'aria-label': `Access for ${m.name}` }, ['viewer', 'contributor', ...(isOwner ? ['manager'] : [])].map((r) => h('option', { value: r, selected: m.role === r }, ROLE_INFO[r].label)));
@@ -41,6 +43,14 @@ export async function view(app, space) {
     h('h1', 'People with access'),
     h('p.muted', `People here have their own Evolve Health vault and can open ${name}’s records from it. Each person’s access is encrypted to their own keys.`),
     requests.length ? h('section.panel.attention', h('h2', 'Waiting for approval'), requests.map((r) => requestCard(vault, r))) : null,
+    upgrade ? h('section.panel.attention', h('h2', 'Update how access is protected'),
+      h('p', `Access to ${name} was set up before Evolve Health used encryption designed to stay safe against future quantum computers. Updating replaces the profile key and the copies of it your sync node keeps. Everyone keeps their access.`),
+      waiting.length
+        ? h('p.muted', `First, ${waiting.join(', ')} ${waiting.length === 1 ? 'needs' : 'need'} to open Evolve Health once, so their app can make its new key.`)
+        : button('Update protection', async (e) => {
+          e.currentTarget.disabled = true;
+          try { await vault.upgradeSharing(space); toast('Access is updated'); } catch (err) { toast(err.message, 'error'); e.currentTarget.disabled = false; }
+        }, { kind: 'primary', iconName: 'check' })) : null,
     h('ul.list.card-list.members', members.map((m) => h('li.member',
       h('span.avatar', m.name.split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase()),
       h('div.row-main', h('strong', m.you ? `${m.name} (you)` : m.name), h('span.muted', `${ROLE_INFO[m.role].label}: ${ROLE_INFO[m.role].blurb}`)),

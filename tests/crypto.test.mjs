@@ -3,10 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { aesKey, seal, open, DecryptError, pad, unpad, generateSigning, importSigner, sign, verify, generateBox, importBoxKey, boxFor, unbox, sha256 } from '../web/src/lib/crypto.mjs';
+import { aesKey, seal, open, DecryptError, pad, unpad, generateSigning, importSigner, sign, verify, generateBox, generateKem, importBoxKey, boxFor, unbox, sha256 } from '../web/src/lib/crypto.mjs';
 import { MLKEM, mlkemKeyPair, mlkemEncapsulate, mlkemDecapsulate } from '../web/src/lib/mlkem.mjs';
 import { createAccount, unlock } from '../web/src/core/account.mjs';
 import { b64url, fromB64url, utf8, fromUtf8, randomBytes, hex } from '../web/src/lib/bytes.mjs';
+import { legacyBoxFor } from './legacy-v1.mjs';
 
 const unhex = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
 
@@ -65,18 +66,82 @@ test('ML-KEM-1024 in the WebAssembly module matches NIST ACVP known answers', as
   await assert.rejects(mlkemKeyPair(new Uint8Array(63)), /must be 64 bytes/);
 });
 
-test('X25519 key wrapping opens only for the recipient and only in the same context', async () => {
-  const alice = await generateBox();
-  const mallory = await generateBox();
-  const box = await boxFor(alice.pub, utf8('profile key'), 'grant|space-1|alice');
-  const aliceKey = await importBoxKey(alice.pkcs8);
-  assert.equal(fromUtf8(await unbox(aliceKey, alice.pub, box, 'grant|space-1|alice')), 'profile key');
-  await assert.rejects(unbox(aliceKey, alice.pub, box, 'grant|space-2|alice'), DecryptError);
-  await assert.rejects(unbox(await importBoxKey(mallory.pkcs8), mallory.pub, box, 'grant|space-1|alice'), DecryptError);
-  for (const part of ['e', 'c']) {
-    const bytes = fromB64url(box[part]); bytes[bytes.length - 1] ^= 1;
-    await assert.rejects(unbox(aliceKey, alice.pub, { ...box, [part]: b64url(bytes) }, 'grant|space-1|alice'), DecryptError, part);
+/** A recipient as an unlocked session holds its keys. */
+async function recipient() {
+  const box = await generateBox();
+  const kem = await generateKem();
+  return { boxKey: await importBoxKey(box.pkcs8), boxPub: b64url(box.pub), kemPub: b64url(kem.pub), kemKeys: [{ seed: kem.seed, pub: b64url(kem.pub) }] };
+}
+const CTX = 'grant|space-1|alice';
+const flip = (text, at) => { const bytes = fromB64url(text); bytes[at < 0 ? bytes.length + at : at] ^= 1; return b64url(bytes); };
+
+test('hybrid key wrapping (X25519 + ML-KEM-1024) opens only for the recipient and only in the same context', async () => {
+  const alice = await recipient();
+  const mallory = await recipient();
+  const box = await boxFor(alice, utf8('profile key'), CTX);
+  assert.deepEqual(Object.keys(box).sort(), ['c', 'e', 'k', 'v']);
+  assert.equal(box.v, 2);
+  assert.equal(fromB64url(box.e).length, 32);
+  assert.equal(fromB64url(box.k).length, MLKEM.ciphertext);
+  assert.equal(fromUtf8(await unbox(alice, box, CTX)), 'profile key');
+  assert.notEqual((await boxFor(alice, utf8('profile key'), CTX)).k, box.k, 'fresh randomness every time');
+  await assert.rejects(unbox(alice, box, 'grant|space-2|alice'), DecryptError);
+  await assert.rejects(unbox(mallory, box, CTX), DecryptError);
+  // Both of the recipient's own public keys are bound into the key too.
+  await assert.rejects(unbox({ ...alice, boxPub: mallory.boxPub }, box, CTX), DecryptError);
+  await assert.rejects(unbox({ ...alice, kemKeys: [{ ...alice.kemKeys[0], pub: mallory.kemPub }] }, box, CTX), DecryptError);
+  // Half a key pair is not enough.
+  await assert.rejects(unbox({ ...alice, kemKeys: mallory.kemKeys }, box, CTX), DecryptError);
+  await assert.rejects(unbox({ ...mallory, kemKeys: alice.kemKeys }, box, CTX), DecryptError);
+  // A key pair added on another device at the same time is tried as well.
+  assert.equal(fromUtf8(await unbox({ ...alice, kemKeys: [...mallory.kemKeys, ...alice.kemKeys] }, box, CTX)), 'profile key');
+  await assert.rejects(boxFor({ boxPub: alice.boxPub }, utf8('x'), CTX), /no ML-KEM key/, 'nothing is written without the ML-KEM half');
+});
+
+test('hybrid key wrapping: a changed bit anywhere in the X25519 key, the ML-KEM ciphertext or the AES-GCM part fails', async () => {
+  const alice = await recipient();
+  const box = await boxFor(alice, utf8('profile key'), CTX);
+  for (const part of ['e', 'k', 'c']) {
+    const len = fromB64url(box[part]).length;
+    for (const at of [0, len >> 1, len - 1]) {
+      await assert.rejects(unbox(alice, { ...box, [part]: flip(box[part], at) }, CTX), DecryptError, `${part} byte ${at}`);
+    }
   }
+  await assert.rejects(unbox(alice, { ...box, e: b64url(new Uint8Array(32)) }, CTX), DecryptError, 'a low-order X25519 key');
+  await assert.rejects(unbox(alice, { ...box, k: b64url(fromB64url(box.k).subarray(1)) }, CTX), DecryptError, 'a short ciphertext');
+});
+
+test('hybrid key wrapping cannot be downgraded: removing or replacing the ML-KEM half fails, and v1 cannot pass as v2', async () => {
+  const alice = await recipient();
+  const box = await boxFor(alice, utf8('profile key'), CTX);
+  const { k, ...noKem } = box;
+  await assert.rejects(unbox(alice, noKem, CTX), DecryptError, 'v2 without its ML-KEM ciphertext');
+  const { v, ...unversioned } = noKem;
+  await assert.rejects(unbox(alice, unversioned, CTX), DecryptError, 'read as v1, the X25519 half alone does not open it');
+  await assert.rejects(unbox(alice, { ...box, v: 1 }, CTX), DecryptError);
+  await assert.rejects(unbox(alice, { ...box, v: 3 }, CTX), DecryptError);
+  const { v: _, ...noVersion } = box;
+  await assert.rejects(unbox(alice, noVersion, CTX), DecryptError, 'a ciphertext without a version is not v1');
+  // Someone who replaces the ML-KEM half with an encapsulation of their own knows that shared secret, but not the X25519 one.
+  const own = await mlkemEncapsulate(fromB64url(alice.kemPub));
+  await assert.rejects(unbox(alice, { ...box, k: b64url(own.ciphertext) }, CTX), DecryptError, 'replaced ML-KEM half');
+  const other = await boxFor(alice, utf8('profile key'), CTX);
+  await assert.rejects(unbox(alice, { ...box, k: other.k }, CTX), DecryptError, 'ML-KEM half of another box');
+  await assert.rejects(unbox(alice, { ...box, e: other.e }, CTX), DecryptError, 'X25519 half of another box');
+  // A v1 box (X25519 alone) relabelled as v2 with any ML-KEM ciphertext does not open.
+  const old = await legacyBoxFor(alice.boxPub, 'profile key', CTX);
+  await assert.rejects(unbox(alice, { v: 2, e: old.e, k: b64url(own.ciphertext), c: old.c }, CTX), DecryptError);
+  await assert.rejects(unbox(alice, { ...old, k: b64url(own.ciphertext) }, CTX), DecryptError);
+});
+
+test('v1 key wrapping (X25519 alone, from before hybrid wrapping) still opens, only for the recipient and context', async () => {
+  const alice = await recipient();
+  const mallory = await recipient();
+  const old = await legacyBoxFor(alice.boxPub, 'profile key', CTX);
+  assert.equal(fromUtf8(await unbox(alice, old, CTX)), 'profile key');
+  await assert.rejects(unbox(alice, old, 'grant|space-2|alice'), DecryptError);
+  await assert.rejects(unbox(mallory, old, CTX), DecryptError);
+  for (const part of ['e', 'c']) await assert.rejects(unbox(alice, { ...old, [part]: flip(old[part], -1) }, CTX), DecryptError, part);
 });
 
 test('Ed25519 signatures verify only for the signed bytes and the signer', async () => {
@@ -93,7 +158,12 @@ test('Ed25519 signatures verify only for the signed bytes and the signer', async
 
 test('the account key needs both the passphrase and the Secret Key (real Argon2id parameters)', async () => {
   const passphrase = 'velvet harbor cocoa meteor tulip zebra';
-  const { record } = await createAccount({ passphrase });
+  const { record, session } = await createAccount({ passphrase });
+  assert.equal(session.keyring.v, 2);
+  assert.equal(session.keyring.kems.length, 1, 'new accounts get an ML-KEM-1024 key');
+  assert.equal(fromB64url(session.keyring.kems[0].seed).length, 64);
+  assert.equal(record.kemPub, session.keyring.kems[0].pub);
+  assert.equal(await verify(record.signPub, record.kemSig, `EHkem1|${record.acct}|${record.kemPub}`), true, 'signed by the account');
   const { salt, ...params } = record.kdf;
   assert.deepEqual(params, { alg: 'argon2id', m: 65536, t: 3, p: 1 }, '64 MiB, 3 passes');
   assert.equal(fromB64url(salt).length, 16);

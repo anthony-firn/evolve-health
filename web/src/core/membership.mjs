@@ -3,7 +3,7 @@
 // helpers and above can write) and clients verify it, so a node cannot add itself as a member.
 //
 // The document also carries each member's copy of the profile keys, wrapped to that member's
-// X25519 key: the node stores the wrapped copies but can open none of them.
+// X25519 and ML-KEM-1024 keys together: the node stores the wrapped copies but can open none of them.
 import { b64url, fromB64url, canonicalJSON, utf8, fromUtf8, randomBytes } from '../lib/bytes.mjs';
 import { sign, verify, boxFor, unbox, accountIdFor, aesKey, seal, open } from '../lib/crypto.mjs';
 
@@ -17,6 +17,16 @@ export const ROLE_INFO = {
 
 const unsigned = (doc) => { const { sig, ...rest } = doc; return canonicalJSON(rest); };
 const certText = (space, m) => `EHmgr1|${space}|${m.acct}|${m.signPub}`;
+
+/** What an account signs to publish its ML-KEM-1024 public key (`kemSig`). */
+export const kemText = (acct, kemPub) => `EHkem1|${acct}|${kemPub}`;
+const KEM_PUB = /^[A-Za-z0-9_-]{2091}$/; // 1,568 bytes
+const SIG = /^[A-Za-z0-9_-]{86}$/; // Ed25519: 64 bytes
+/** True when `kemPub` is an ML-KEM-1024 public key signed by the account `acct` with key `signPub`. */
+export async function validKem(acct, signPub, kemPub, kemSig) {
+  return typeof kemPub === 'string' && KEM_PUB.test(kemPub) && typeof kemSig === 'string' && SIG.test(kemSig)
+    && verify(signPub, kemSig, kemText(acct, kemPub));
+}
 
 export const memberOf = (doc, acct) => doc?.members?.find((m) => m.acct === acct) || null;
 export const roleOf = (doc, acct) => memberOf(doc, acct)?.role || null;
@@ -32,7 +42,7 @@ export async function signMembership(session, doc) {
 export async function newMembership(session, space, kind, nodes = []) {
   return signMembership(session, {
     v: 1, space, kind, owner: session.acct, version: 1, epoch: 1, nodes,
-    members: [{ acct: session.acct, role: 'owner', signPub: session.signPub, boxPub: session.boxPub, since: Date.now() }],
+    members: [{ acct: session.acct, role: 'owner', signPub: session.signPub, boxPub: session.boxPub, kemPub: session.kemPub, kemSig: session.kemSig, since: Date.now() }],
     former: [], grants: {}, certs: {}, meta: null,
   });
 }
@@ -55,6 +65,7 @@ export async function checkMembership(doc, previous = null) {
     if (!ROLES[m.role] || seen.has(m.acct)) return 'invalid member';
     seen.add(m.acct);
     if (await accountIdFor(fromB64url(m.signPub)) !== m.acct) return 'member key mismatch';
+    if ((m.kemPub !== undefined || m.kemSig !== undefined) && !await validKem(m.acct, m.signPub, m.kemPub, m.kemSig)) return 'member key mismatch';
   }
   for (const m of doc.members.filter((x) => x.role === 'manager')) if (!await hasValidCert(doc, m)) return 'manager not certified by owner';
   if (previous) {
@@ -84,25 +95,33 @@ export async function certifyManager(session, doc, member) {
 
 const grantContext = (space, acct) => `grant|${space}|${acct}`;
 
-/** Wrap every epoch key of this profile for one member. */
+/** Wrap every epoch key of this profile for one member (hybrid, v2). The member needs an ML-KEM key. */
 export async function grantFor(space, member, keys) {
-  return boxFor(member.boxPub, utf8(JSON.stringify({ space, keys })), grantContext(space, member.acct));
+  return boxFor(member, utf8(JSON.stringify({ space, keys })), grantContext(space, member.acct));
 }
 
+/** This account's keys from its grant: hybrid (v2), or X25519 alone (v1) from before hybrid wrapping. */
 export async function openGrant(session, doc) {
   const box = doc.grants?.[session.acct];
   if (!box) return null;
-  const grant = JSON.parse(fromUtf8(await unbox(session.boxKey, session.boxPub, box, grantContext(doc.space, session.acct))));
+  const grant = JSON.parse(fromUtf8(await unbox(session, box, grantContext(doc.space, session.acct))));
   if (grant.space !== doc.space) throw new Error('Grant is for a different profile');
   return grant.keys;
 }
 
-/** Re-wrap keys for every member except the person making the change (who already holds them). */
+/**
+ * Wrap keys for every member except the person making the change (who already holds them). Members with
+ * no ML-KEM key yet get no grant: they keep the keys they had, and a manager's device grants them the rest
+ * once they publish one (Vault.catchUpGrants). No grant is ever written in v1 again.
+ */
 export async function regrant(doc, keys, actor) {
   const grants = {};
-  for (const m of doc.members) if (m.acct !== actor) grants[m.acct] = await grantFor(doc.space, m, keys);
+  for (const m of doc.members) if (m.acct !== actor && m.kemPub) grants[m.acct] = await grantFor(doc.space, m, keys);
   return grants;
 }
+
+/** True while the document still holds a grant from before hybrid wrapping (v1); the next key rotation removes them. */
+export const hasV1Grants = (doc) => Object.values(doc?.grants || {}).some((g) => g?.v !== 2);
 
 export const newEpochKey = () => b64url(randomBytes(32));
 

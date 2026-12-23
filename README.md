@@ -84,21 +84,22 @@ recipient from keeping what you gave them. See [SECURITY.md](SECURITY.md) for th
  +------------------------------+               +----------------------------------+
  | passphrase -Argon2id-+       |  signed HTTPS | accounts: public keys + sealed   |
  | Secret Key ----------+> AMK  | <-----------> |   keyring                        |
- | keyring: Ed25519 + X25519    |               | profiles: membership (signed),   |
- |   keys, profile keys         |               |   padded encrypted operations,   |
+ | keyring: Ed25519, X25519 and |               | profiles: membership (signed),   |
+ |   ML-KEM keys, profile keys  |               |   padded encrypted operations,   |
  | profile = signed, encrypted  |               |   encrypted file chunks          |
  |   operation log (CRDT)       |               | shares: one sealed package each  |
  +------------------------------+               +----------------------------------+
 ```
 
-- Signing up creates an Ed25519 signing key and an X25519 key on the device. The keyring is sealed with
+- Signing up creates an Ed25519 signing key, an X25519 key and an ML-KEM-1024 key on the device. The keyring is sealed with
   AES-256-GCM under a key derived from **both** the passphrase (Argon2id, 64 MiB, 3 passes, in WebAssembly)
   and a random 128-bit **Secret Key** printed on the Emergency Kit, so a node cannot guess passphrases offline.
 - Each profile has its own key. Every change is an operation encrypted with it, padded, and signed by its
   author. The newest operation per record wins (hybrid logical clock), so devices and nodes can exchange
   operations in any order and converge.
 - A signed membership document says who can read or write a profile and carries each member's copy of the
-  profile keys, wrapped to their X25519 key. Nodes enforce roles on requests; clients verify the document
+  profile keys, wrapped to their X25519 and ML-KEM-1024 keys together (a hybrid, so the copies nodes keep stay
+  safe if either one is broken, including by a future quantum computer). Nodes enforce roles on requests; clients verify the document
   and check every operation's author against it, including when a viewer's or removed member's write access ended.
 - Files are split into 256 KiB chunks, each encrypted with a per-file key and stored by its hash.
 - Shares are compressed, padded and encrypted with a fresh key that no node ever sees (it travels in
@@ -137,23 +138,24 @@ python3 tests/browser_test.py --shots /tmp/shots   # end-to-end in Chrome (Playw
 tools/build_wasm.sh    # rebuild web/src/lib/argon2.wasm (needs rustup; uses the Rust pinned in crates/argon2-wasm)
 ```
 
-`web/src/lib/argon2.wasm` is the only compiled file, and its build is reproducible: the script accepts only the
+`web/src/lib/argon2.wasm` (Argon2id and ML-KEM-1024) is the only compiled file, and its build is reproducible: the script accepts only the
 pinned toolchain, enforces `Cargo.lock`, builds offline from the crates in `crates/argon2-wasm/vendor`
-(crates.io's files unchanged; `python3 tools/check_vendor.py --registry` compares them, and
-[THIRD_PARTY.json](THIRD_PARTY.json) records them), runs no optimizer afterwards and rewrites the build machine's
+(crates.io's files unchanged; crates that are never compiled, only named by the lock file for other
+configurations, are kept as their manifest alone; `python3 tools/check_vendor.py --registry` compares
+them, and [THIRD_PARTY.json](THIRD_PARTY.json) records them), runs no optimizer afterwards and rewrites the build machine's
 paths to fixed names. To check the committed module, run it; `git status` should show no change (CI checks this
 on Linux x86-64; other hosts have not been tried).
 
 | Path | |
 |---|---|
-| `web/src/lib/` | bytes, WebCrypto wrappers, Argon2id loader, QR encoder |
+| `web/src/lib/` | bytes, WebCrypto wrappers, Argon2id and ML-KEM-1024 loaders, QR encoder |
 | `web/src/core/` | accounts, local storage, profiles (spaces), membership, sync |
 | `web/src/node/core.mjs` | storage-node logic shared by the server and the in-browser relay |
 | `web/src/health/` | record model, presets, FHIR, C-CDA, SMART Health Cards, ZIP, transcripts |
 | `web/src/share/` | share packages |
 | `web/src/ui/` | the interface (DOM APIs only; Trusted Types enforced) and the recipient viewer |
 | `node/` | HTTP server, file-system store, Caddyfile |
-| `crates/argon2-wasm/` | Argon2id compiled to WebAssembly with raw exports |
+| `crates/argon2-wasm/` | Argon2id and ML-KEM-1024 (libcrux) compiled to WebAssembly with raw exports |
 
 ## Checks
 
@@ -161,9 +163,13 @@ on Linux x86-64; other hosts have not been tried).
   devices converging through a real node; Emergency Kit sign-in; caregiver invite, approve, contribute,
   role change, removal with key rotation; forged membership rejected; malformed or out-of-window operations
   skipped; records with an object where text is shown not used and counted, an older copy shown marked,
-  records earlier versions wrote still open; membership pinned against rollback; hosted shares; a node's 403 alone never removes a profile.
-- `tests/crypto.test.mjs`: AES-256-GCM, X25519 key wrapping and Ed25519 reject a wrong key, a wrong context
-  or any changed byte; padding buckets; the account key needs both the passphrase and the Secret Key.
+  records earlier versions wrote still open; membership pinned against rollback; hosted shares; a node's 403 alone never removes a profile;
+  keyrings from before ML-KEM migrating on unlock (also on two devices at once), v1 grants and invite replies
+  still read, key rotation removing v1 grants from the node, members without an ML-KEM key caught up later.
+- `tests/crypto.test.mjs`: ML-KEM-1024 against NIST ACVP known answers (`tests/mlkem1024-acvp.json`) in the
+  WebAssembly build; hybrid key wrapping, v1 key wrapping, AES-256-GCM and Ed25519 reject a wrong key, a wrong
+  context or any changed byte, and hybrid boxes reject a removed, replaced or swapped half and v1 boxes relabelled
+  as v2; padding buckets; the account key needs both the passphrase and the Secret Key.
 - `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS,
   hosted share PIN tries, body limits before reading, body bytes counted as they arrive per client address
   and in total with stalled uploads holding only what they sent, the smallest in-flight limit, rate limits
@@ -180,8 +186,8 @@ on Linux x86-64; other hosts have not been tried).
 - `tests/browser_test.py`: the whole flow in Chrome against a node, including recording with a fake microphone.
 - CI (Linux x86-64) checks the vendored crates against crates.io, then builds `web/src/lib/argon2.wasm` twice
   with `tools/build_wasm.sh`, offline, from different directories and cargo homes, and fails if either build
-  differs from the committed file by a byte or holds a path of the build machine; the Argon2id tests then run
-  against that build.
+  differs from the committed file by a byte or holds a path of the build machine; the Argon2id and ML-KEM tests
+  then run against that build.
 
 During development the importers were also run against the official SMART Health Cards spec examples
 (signatures verified with the spec issuer's keys) and HL7's C-CDA example documents. The HL7 FHIR

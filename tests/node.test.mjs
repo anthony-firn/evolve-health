@@ -231,6 +231,34 @@ test('nodes advertise the share PIN check, and PIN shares are published only to 
   assert.ok(await v.publishShare(url, (await sealShare({ kind: 'evolve-health-share', records: [] })).bytes, Date.now() + 3600000), 'shares without a PIN still work');
 });
 
+test('nodes keep accounts\' signed ML-KEM keys and hybrid inbox messages, and say so in /v1/info', async () => {
+  const { url } = await node();
+  const info = await (await fetch(`${url}/v1/info`)).json();
+  assert.equal(info.version, '0.3.0');
+  assert.ok(info.features.includes('hybrid-box'));
+  const v = await person('Lia');
+  await v.addNode(url);
+  await v.syncAll();
+  const { acct } = v.session;
+  const pub = await (await fetch(`${url}/v1/accounts/${acct}/public`)).json();
+  assert.equal(pub.kemPub, v.session.kemPub);
+  assert.equal(pub.kemSig, v.session.kemSig);
+  const rec = v.session.record;
+  const put = (body) => v.client(url).request('PUT', `/v1/accounts/${acct}`, { session: v.session, body: { header: { ...rec.header, version: rec.header.version + 1 }, ...body } });
+  await assert.rejects(put({ kemPub: 'A'.repeat(43), kemSig: rec.kemSig }), /Bad ML-KEM key/);
+  await assert.rejects(put({ kemPub: rec.kemPub }), /Bad ML-KEM key/, 'a key comes with its signature');
+
+  const post = (body) => fetch(`${url}/v1/accounts/${acct}/inbox`, { method: 'POST', body: JSON.stringify(body) });
+  const k = b64url(new Uint8Array(1568));
+  assert.equal((await post({ v: 2, e: 'e', k, c: 'c' })).status, 201);
+  assert.equal((await post({ e: 'e', c: 'c' })).status, 201, 'X25519 alone, from apps before hybrid wrapping');
+  for (const bad of [{ v: 2, e: 'e', c: 'c' }, { v: 2, e: 'e', k: 'short', c: 'c' }, { v: 3, e: 'e', k, c: 'c' }, { e: 'e', k, c: 'c' }]) {
+    assert.equal((await post(bad)).status, 400, JSON.stringify(bad).slice(0, 40));
+  }
+  const { messages } = await v.client(url).request('GET', `/v1/accounts/${acct}/inbox`, { session: v.session });
+  assert.deepEqual(messages.map((m) => [m.v, m.k?.length]), [[2, 2091], [undefined, undefined]]);
+});
+
 /** A StorageNode with one registered account, called directly with signed requests. */
 async function direct(config = {}, kv = new MemoryKV()) {
   const n = new StorageNode({ kv, config });

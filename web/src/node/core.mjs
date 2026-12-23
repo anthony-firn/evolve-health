@@ -1,15 +1,18 @@
 // Evolve Health storage node: the request logic, independent of transport and storage.
 //
 // A node stores only ciphertext plus the public metadata needed to enforce access: account public
-// keys, profile membership documents and opaque, padded operations and file chunks. It never
+// keys (Ed25519, X25519 and a signed ML-KEM-1024 key), profile membership documents and opaque,
+// padded operations and file chunks. It never
 // receives a passphrase, a Secret Key or a profile key. Anyone can run one; people can use several.
 import { b64url, fromB64url, fromUtf8, utf8, randomId } from '../lib/bytes.mjs';
 import { sha256, verify, accountIdFor } from '../lib/crypto.mjs';
 import { checkMembership, ROLES } from './../core/membership.mjs';
 
-export const NODE_VERSION = '0.2.0';
+export const NODE_VERSION = '0.3.0';
 const ID = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url
+const KEM_PUB = /^[A-Za-z0-9_-]{2091}$/; // ML-KEM-1024 public key or ciphertext: 1,568 bytes
+const SIG = /^[A-Za-z0-9_-]{86}$/; // Ed25519 signature: 64 bytes
 const B64URL = /^[A-Za-z0-9_-]*$/;
 const DAY = 86400000;
 // Every profile is charged at least this much for its membership document, so the document can grow
@@ -120,7 +123,9 @@ export class StorageNode {
     const c = this.config;
     return {
       software: 'evolve-health-node', version: NODE_VERSION, name: c.name, registration: c.registration,
-      features: ['share-pin'], // checks the PIN of hosted shares and deletes them after maxPinTries wrong tries
+      // share-pin: checks the PIN of hosted shares and deletes them after maxPinTries wrong tries.
+      // hybrid-box: stores accounts' ML-KEM keys and hybrid (X25519 + ML-KEM-1024) inbox messages.
+      features: ['share-pin', 'hybrid-box'],
       limits: { quotaBytes: c.quotaBytes, maxShareBytes: c.maxShareBytes, maxShareDays: c.maxShareDays },
     };
   }
@@ -166,9 +171,12 @@ export class StorageNode {
     if ((req.kdf !== undefined || !existing) && !validKdf(req.kdf)) throw new HttpError(400, 'Bad key-stretching parameters');
     if ((req.authHash !== undefined || !existing) && !KEY.test(req.authHash)) throw new HttpError(400, 'Bad sign-in proof');
     if (!existing && (req.signPub !== pub || !KEY.test(req.boxPub))) throw new HttpError(400, 'Missing public keys');
+    // The ML-KEM key is checked by shape only: whoever uses it checks the account's signature (kemSig).
+    if ((req.kemPub !== undefined || req.kemSig !== undefined) && !(KEM_PUB.test(req.kemPub) && SIG.test(req.kemSig))) throw new HttpError(400, 'Bad ML-KEM key');
     return this.locked(`account/${acct}`, async () => {
       const current = await this.kv.getJSON(`account/${acct}`);
-      const kept = { signPub: pub, boxPub: current?.boxPub ?? req.boxPub, authHash: req.authHash ?? current?.authHash, kdf: req.kdf ?? current?.kdf, header: { version: req.header.version, c: req.header.c } };
+      const kem = req.kemPub ? { kemPub: req.kemPub, kemSig: req.kemSig } : { kemPub: current?.kemPub, kemSig: current?.kemSig };
+      const kept = { signPub: pub, boxPub: current?.boxPub ?? req.boxPub, ...kem, authHash: req.authHash ?? current?.authHash, kdf: req.kdf ?? current?.kdf, header: { version: req.header.version, c: req.header.c } };
       const bytes = utf8(JSON.stringify(kept)).length;
       if (!current) {
         if (this.config.registration === 'code' && !this.config.registrationCodes.includes(ctx.headers['eh-node-code'])) {
@@ -191,7 +199,7 @@ export class StorageNode {
   async accountPublic(acct) {
     const a = await this.kv.getJSON(`account/${acct}`);
     if (!a) throw new HttpError(404, 'Unknown account');
-    return json(200, { acct, signPub: a.signPub, boxPub: a.boxPub });
+    return json(200, { acct, signPub: a.signPub, boxPub: a.boxPub, kemPub: a.kemPub, kemSig: a.kemSig });
   }
 
   /** The sealed keyring, for signing in on a new device. Requires proof of the Secret Key. */
@@ -213,12 +221,14 @@ export class StorageNode {
     if (!await this.kv.getJSON(`account/${acct}`)) throw new HttpError(404, 'Unknown account');
     if (ctx.body.length > this.config.inboxMessageBytes) throw new HttpError(413, 'Message too large');
     const msg = parseJSON(ctx.body);
-    if (typeof msg.e !== 'string' || typeof msg.c !== 'string') throw new HttpError(400, 'Messages must be sealed');
+    // Hybrid { v: 2, e, k, c }, or X25519 alone { e, c } from apps before hybrid wrapping.
+    const hybrid = msg.v === 2 && typeof msg.k === 'string' && KEM_PUB.test(msg.k);
+    if (typeof msg.e !== 'string' || typeof msg.c !== 'string' || !(hybrid || (msg.v === undefined && msg.k === undefined))) throw new HttpError(400, 'Messages must be sealed');
     return this.locked(`inbox/${acct}`, async () => {
       const keys = await this.kv.list(`inbox/${acct}/`);
       if (keys.length >= this.config.inboxLimit) throw new HttpError(429, 'Inbox is full');
       const id = `${pad12(this.now())}-${randomId(9)}`;
-      await this.kv.putJSON(`inbox/${acct}/${id}`, { id, at: this.now(), e: msg.e, c: msg.c });
+      await this.kv.putJSON(`inbox/${acct}/${id}`, { id, at: this.now(), ...(hybrid && { v: 2, k: msg.k }), e: msg.e, c: msg.c });
       return json(201, { id });
     });
   }

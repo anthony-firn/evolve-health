@@ -4,11 +4,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { argon2idInline } from '../web/src/lib/kdf.mjs';
-import { hex, utf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
-import { aesKey, seal, sign, pad } from '../web/src/lib/crypto.mjs';
+import { hex, utf8, fromUtf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
+import { aesKey, seal, sign, pad, boxFor, unbox } from '../web/src/lib/crypto.mjs';
 import { Vault } from '../web/src/core/vault.mjs';
-import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount } from '../web/src/core/account.mjs';
-import { newMembership, signMembership, newEpochKey } from '../web/src/core/membership.mjs';
+import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount, mergeKeyrings } from '../web/src/core/account.mjs';
+import { newMembership, signMembership, newEpochKey, memberOf, validKem, hasV1Grants } from '../web/src/core/membership.mjs';
+import { legacyBoxFor, legacyGrant, makeV1Account } from './legacy-v1.mjs';
 import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
 import { NodeError } from '../web/src/core/sync.mjs';
@@ -499,8 +500,10 @@ test('caregiver access: invite, approve, contribute, remove with key rotation', 
   await sync(rosa);
   const [request] = rosa.requests();
   assert.equal(request.name, 'Jordan (child)');
+  assert.equal(request.kemPub, jordan.session.kemPub, 'the reply carried Jordan’s signed ML-KEM key');
   assert.equal(request.code, accepted.code, 'both sides show the same safety code');
   await rosa.approveRequest(request.id);
+  assert.equal(profile.membership.grants[jordan.session.acct].v, 2, 'a hybrid grant');
   await sync(rosa);
 
   await sync(jordan);
@@ -618,4 +621,240 @@ test('hosted shares expire, count opens and can be withdrawn', async () => {
   await assert.rejects(anon.request('GET', `/v1/shares/${id}`), /expired or was withdrawn/);
   await assert.rejects(vault.publishShare(url, utf8('x'), Date.now() + 400 * 86400000), /expire within/);
   vault.lock();
+});
+
+// ---- post-quantum key wrapping: hybrid grants, keyrings from before ML-KEM, v1 grants ----
+
+const passphraseOf = (name) => `${name} correct horse battery staple`;
+
+test('a keyring from before ML-KEM gains a key pair when unlocked, saved on the device and published to nodes', async () => {
+  const vault = await account('Zed');
+  const acct = vault.session.acct;
+  await makeV1Account(vault);
+  const profile = await vault.createProfile({ kind: 'pet', name: 'Zed cat' });
+  await profile.put('note', { title: 'before' });
+  const version = (await vault.db.getAccount(acct)).header.version;
+  vault.lock();
+  const session = await vault.unlock(acct, passphraseOf('Zed'));
+  assert.equal(session.migrated, true);
+  assert.equal(session.keyring.v, 2);
+  assert.equal(session.keyring.kems.length, 1);
+  assert.equal(session.record.header.version, version + 1, 'sealed again as a new keyring version');
+  assert.equal(await validKem(acct, session.signPub, session.kemPub, session.kemSig), true);
+  const stored = await vault.db.getAccount(acct);
+  assert.equal(stored.kemPub, session.kemPub);
+  assert.equal(stored.header.version, version + 1);
+  assert.equal(vault.space(profile.id).list('note')[0].data.title, 'before', 'nothing else changed');
+  vault.lock();
+  const again = await vault.unlock(acct, passphraseOf('Zed'));
+  assert.equal(again.migrated, undefined);
+  assert.equal(again.kemPub, session.kemPub, 'only once');
+  await vault.addNode(url);
+  await sync(vault);
+  const pub = await vault.client(url).request('GET', `/v1/accounts/${acct}/public`);
+  assert.equal(pub.kemPub, session.kemPub);
+  assert.equal(await validKem(acct, pub.signPub, pub.kemPub, pub.kemSig), true);
+  vault.lock();
+});
+
+test('merging keyrings keeps the other device’s changes whichever is newer', () => {
+  const older = { updatedAt: 1, spaces: { a: { keys: { 1: 'ka' }, version: 1, epoch: 1 } }, invites: { i: { id: 'i' } }, nodes: ['n1'] };
+  const newer = { updatedAt: 2, spaces: { b: { keys: { 1: 'kb' }, version: 1, epoch: 1 } }, invites: {}, nodes: ['n2'] };
+  for (const merged of [mergeKeyrings(newer, older), mergeKeyrings(older, newer)]) {
+    assert.deepEqual(Object.keys(merged.spaces).sort(), ['a', 'b']);
+    assert.deepEqual(Object.keys(merged.invites), ['i']);
+    assert.deepEqual([...merged.nodes].sort(), ['n1', 'n2']);
+  }
+  assert.deepEqual(Object.keys(newer.spaces), ['b'], 'the inputs are not changed');
+});
+
+test('two devices that each added an ML-KEM key keep both and settle on the older one', async () => {
+  const phone = await account('Vee');
+  const acct = phone.session.acct;
+  await phone.addNode(url);
+  await makeV1Account(phone);
+  await sync(phone); // the node now holds the version 1 keyring
+  const laptop = await Vault.open({ memory: true });
+  await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url])), passphraseOf('Vee'));
+  assert.equal(laptop.session.migrated, true, 'the new device adds a key to the keyring it fetched');
+  await new Promise((r) => setTimeout(r, 5));
+  phone.lock();
+  await phone.unlock(acct, passphraseOf('Vee'));
+  assert.equal(phone.session.migrated, true, 'so does the phone, before it has synced');
+  const [laptopKey, phoneKey] = [laptop.session.kemPub, phone.session.kemPub];
+  assert.notEqual(laptopKey, phoneKey);
+  await sync(laptop); await sync(phone);
+  await laptop.persistKeyring(); // a device merges when it next saves its keyring
+  await sync(laptop);
+  for (const v of [phone, laptop]) {
+    assert.deepEqual(v.keyring.kems.map((k) => k.pub), [laptopKey, phoneKey]);
+    assert.equal(v.session.kemPub, laptopKey, 'the older key is the published one');
+    assert.equal(v.session.record.kemPub, laptopKey);
+    assert.equal(v.session.kemKeys.length, 2);
+  }
+  assert.equal((await phone.client(url).request('GET', `/v1/accounts/${acct}/public`)).kemPub, laptopKey);
+  const box = await boxFor({ boxPub: phone.session.boxPub, kemPub: phoneKey }, utf8('sealed to the other key'), 'test');
+  for (const v of [phone, laptop]) assert.equal(fromUtf8(await unbox(v.session, box, 'test')), 'sealed to the other key');
+  phone.lock(); laptop.lock();
+});
+
+/** Add `member` as an app from before hybrid wrapping did: an entry without an ML-KEM key, and a v1 grant. */
+async function joinAsV1(owner, profile, member, role = 'contributor') {
+  const s = member.session;
+  const entry = { acct: s.acct, role, signPub: s.signPub, boxPub: s.boxPub, since: Date.now() };
+  await owner.updateMembership(profile, async (doc) => {
+    doc.members = [...doc.members, entry];
+    doc.grants = { ...doc.grants, [s.acct]: await legacyGrant(doc.space, entry, profile.rawKeys) };
+    return doc;
+  });
+  member.keyring.pending = [{ space: profile.id, owner: owner.session.acct, inviter: owner.session.acct, inviterSign: owner.session.signPub,
+    inviterBox: owner.session.boxPub, nodes: [url], inviteId: 'v1', label: '', from: '', role, at: Date.now(), code: '' }];
+  await member.persistKeyring();
+  await sync(owner); await sync(member);
+}
+
+test('profiles shared before hybrid wrapping: v1 grants still open, and replacing the profile key removes them from the node', async () => {
+  const owner = await account('Oda');
+  await owner.addNode(url);
+  const profile = await owner.createProfile({ kind: 'person', name: 'Oda' });
+  await profile.put('allergy', { substance: 'Latex' });
+  await sync(owner);
+  const helper = await account('Pia');
+  await joinAsV1(owner, profile, helper);
+  const shared = helper.space(profile.id);
+  assert.ok(shared, 'the helper opened a v1 grant');
+  assert.equal(shared.list('allergy')[0].data.substance, 'Latex');
+  assert.equal(hasV1Grants(profile.membership), true);
+  const v1Grant = profile.membership.grants[helper.session.acct].c;
+  assert.deepEqual(await owner.keyUpgrade(profile), { waiting: [] }, 'the helper’s app has published an ML-KEM key');
+
+  assert.equal(await owner.upgradeSharing(profile), true);
+  assert.equal(profile.membership.epoch, 2, 'a new profile key');
+  assert.equal(hasV1Grants(profile.membership), false);
+  assert.equal(memberOf(profile.membership, helper.session.acct).kemPub, helper.session.kemPub);
+  const { membership: stored } = await owner.client(url).request('GET', `/v1/spaces/${profile.id}`, { session: owner.session });
+  assert.ok(Object.values(stored.grants).every((g) => g.v === 2 && fromB64url(g.k).length === 1568), 'the node holds hybrid grants only');
+  assert.ok(!JSON.stringify(stored).includes(v1Grant), 'the v1 grant is gone from the node');
+
+  await profile.put('note', { title: 'after the upgrade' });
+  await sync(owner); await sync(helper);
+  assert.equal(shared.membership.epoch, 2);
+  assert.equal(shared.list('note')[0]?.data.title, 'after the upgrade', 'the helper reads records under the new key');
+  assert.equal(shared.list('allergy')[0].data.substance, 'Latex', 'and the earlier ones');
+  assert.equal(await owner.keyUpgrade(profile), null);
+  assert.equal(await owner.upgradeSharing(profile), false, 'nothing left to upgrade');
+  owner.lock(); helper.lock();
+});
+
+test('a member without an ML-KEM key holds up the upgrade; a removal leaves them out until their app publishes one', async () => {
+  const owner = await account('Quin');
+  await owner.addNode(url);
+  const profile = await owner.createProfile({ kind: 'person', name: 'Quin' });
+  await sync(owner);
+  const ray = await account('Ray');
+  const acct = ray.session.acct;
+  await makeV1Account(ray); // an app from before ML-KEM: no key on the device or the node
+  await joinAsV1(owner, profile, ray);
+  const sol = await account('Sol');
+  await joinAsV1(owner, profile, sol);
+  assert.ok(ray.space(profile.id) && sol.space(profile.id));
+  assert.deepEqual(await owner.keyUpgrade(profile), { waiting: [acct] });
+  await assert.rejects(owner.upgradeSharing(profile), /One person needs to open Evolve Health once first/);
+  assert.equal(profile.membership.epoch, 1);
+
+  // Removing someone still replaces the key at once. Ray gets no grant (nothing is written in v1) and keeps the keys he had.
+  await owner.removeMember(profile, sol.session.acct);
+  assert.equal(profile.membership.epoch, 2);
+  assert.equal(hasV1Grants(profile.membership), false, 'the rotation dropped every v1 grant');
+  assert.equal(profile.membership.grants[acct], undefined);
+  await profile.put('note', { title: 'under the new key' });
+  await sync(owner); await sync(ray);
+  assert.equal(ray.space(profile.id).list('note').length, 0, 'not readable for him yet');
+
+  // Ray opens an updated app: unlocking adds an ML-KEM key, and sync publishes it.
+  ray.lock();
+  assert.equal((await ray.unlock(acct, passphraseOf('Ray'))).migrated, true);
+  await sync(ray);
+  owner.kemTried.clear(); // the owner's device asked a moment ago, and would otherwise ask again in 10 minutes
+  await sync(owner);
+  assert.equal(memberOf(profile.membership, acct).kemPub, ray.session.kemPub);
+  assert.equal(profile.membership.grants[acct].v, 2, 'caught up with a hybrid grant');
+  await sync(ray);
+  assert.equal(ray.space(profile.id).list('note')[0]?.data.title, 'under the new key');
+  owner.lock(); ray.lock(); sol.lock();
+});
+
+test('a reply sealed by an app from before hybrid wrapping is still read; approving it waits for their ML-KEM key', async () => {
+  const owner = await account('Tess');
+  await owner.addNode(url);
+  const profile = await owner.createProfile({ kind: 'person', name: 'Tess' });
+  await profile.put('allergy', { substance: 'Peanut' });
+  await sync(owner);
+  const { code } = await owner.createInvite(profile, { role: 'viewer', label: 'Uri' });
+  const p = Vault.parseInvite(code);
+  assert.match(p.oq, /^[A-Za-z0-9_-]{43}$/, 'the link names the inviter’s ML-KEM key by its hash');
+
+  const uri = await account('Uri');
+  const acct = uri.session.acct;
+  await makeV1Account(uri);
+  await uri.syncAccount(url);
+  const me = { acct, signPub: uri.session.signPub, boxPub: uri.session.boxPub, name: 'Uri' };
+  const message = { type: 'invite-accept', invite: p.i, space: p.s, ...me, mac: b64url(await uri.inviteMac(p, me)) };
+  await uri.client(url).request('POST', `/v1/accounts/${p.o}/inbox`, { body: await legacyBoxFor(p.ob, JSON.stringify(message), `inbox|${p.o}`) });
+  uri.keyring.pending = [{ space: p.s, owner: p.w, inviter: p.o, inviterSign: p.os, inviterBox: p.ob, nodes: [url], inviteId: p.i, label: p.l, from: p.f, role: p.r, at: Date.now(), code: '' }];
+  await uri.persistKeyring();
+
+  await sync(owner);
+  const [request] = owner.requests();
+  assert.equal(request.acct, acct);
+  assert.equal(request.kemPub, undefined);
+  await owner.approveRequest(request.id);
+  assert.ok(memberOf(profile.membership, acct), 'a member');
+  assert.equal(profile.membership.grants[acct], undefined, 'with no grant until they have an ML-KEM key');
+  await sync(owner); await sync(uri);
+  assert.equal(uri.space(profile.id), null, 'still waiting');
+
+  uri.lock();
+  await uri.unlock(acct, passphraseOf('Uri'));
+  await sync(uri);
+  owner.kemTried.clear();
+  await sync(owner);
+  assert.equal(profile.membership.grants[acct]?.v, 2);
+  await sync(uri);
+  assert.equal(uri.space(profile.id)?.list('allergy')[0].data.substance, 'Peanut');
+  owner.lock(); uri.lock();
+});
+
+test('invites check the inviter’s ML-KEM key against the link, and need a node that stores hybrid messages', async () => {
+  const owner = await account('Abe');
+  await owner.addNode(url);
+  const profile = await owner.createProfile({ kind: 'person', name: 'Abe' });
+  await sync(owner);
+  const { code } = await owner.createInvite(profile, { role: 'viewer', label: 'Bo' });
+  const bo = await account('Bo');
+  const p = Vault.parseInvite(code);
+  const otherKey = b64url(utf8(JSON.stringify({ ...p, oq: b64url(new Uint8Array(32)) })));
+  await assert.rejects(bo.acceptInvite(otherKey), /does not have the keys this invite names/);
+  const real = bo.client.bind(bo);
+  bo.client = (u) => {
+    const c = real(u);
+    return { request: (...args) => c.request(...args), info: async () => ({ ...(await c.info()), features: ['share-pin'] }) };
+  };
+  await assert.rejects(bo.acceptInvite(code), /node needs an update/);
+  bo.client = real;
+  await bo.acceptInvite(code);
+  await sync(owner);
+  assert.equal(owner.requests()[0].acct, bo.session.acct);
+  owner.lock(); bo.lock();
+});
+
+test('a membership document naming an ML-KEM key its member did not sign is refused', async () => {
+  const { owner, profile, helper } = await sharedProfile('Wim', 'Xia');
+  assert.equal(memberOf(profile.membership, helper.session.acct).kemPub, helper.session.kemPub);
+  const stranger = await account('Yul');
+  await assert.rejects(owner.updateMembership(profile, (doc) => {
+    Object.assign(doc.members.find((m) => m.acct === helper.session.acct), { kemPub: stranger.session.kemPub, kemSig: stranger.session.kemSig });
+    return doc;
+  }), /member key mismatch/);
+  owner.lock(); helper.lock(); stranger.lock();
 });

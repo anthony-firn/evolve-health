@@ -1,16 +1,18 @@
 // The app's model: accounts on this device, the unlocked session, its profiles and their sync.
 import { b64url, fromB64url, utf8, fromUtf8, randomBytes, randomId, canonicalJSON, equalBytes } from '../lib/bytes.mjs';
-import { hmac, boxFor, unbox, safetyCode, accountIdFor, DecryptError } from '../lib/crypto.mjs';
-import { createAccount, unlock, saveKeyring, openHeader, mergeKeyrings, nodeAuthToken, nodeAuthHash, changePassphrase } from './account.mjs';
+import { hmac, boxFor, unbox, sha256, safetyCode, accountIdFor, DecryptError } from '../lib/crypto.mjs';
+import { createAccount, unlock, saveKeyring, openHeader, mergeKeyrings, adoptKeyring, nodeAuthToken, nodeAuthHash, changePassphrase } from './account.mjs';
 import { MemoryDB } from './db.mjs';
 import { Space, Clock } from './space.mjs';
 import {
   newMembership, signMembership, checkMembership, openGrant, grantFor, regrant, certifyManager,
-  newEpochKey, sealMeta, openMeta, memberOf, ROLES,
+  newEpochKey, sealMeta, openMeta, memberOf, validKem, hasV1Grants, ROLES,
 } from './membership.mjs';
 import { NodeClient, NodeError, normalizeNodeUrl, onRelayChange } from './sync.mjs';
 
 const INVITE_DAYS = 7;
+/** How long a manager's device waits before asking a node again for a member's ML-KEM key. */
+const KEM_RETRY_MS = 10 * 60 * 1000;
 
 // The keyring is sealed and versioned, so it remembers each profile's owner and the newest membership
 // version and epoch a node has held for it. A document that contradicts them (another owner, another
@@ -46,6 +48,7 @@ export class Vault {
     this.followUp = null;
     this.timer = null;
     this.relayOff = null;
+    this.kemTried = new Map(); // acct -> when a node was last asked for their ML-KEM key
   }
 
   static async open({ memory = false } = {}) {
@@ -78,6 +81,7 @@ export class Vault {
     const record = await this.db.getAccount(acct);
     if (!record) throw new Error('No account with that ID on this device');
     const session = await unlock(record, passphrase);
+    if (session.migrated) await this.db.putAccount(session.record); // the keyring gained its ML-KEM key
     await this.start(session);
     return session;
   }
@@ -125,6 +129,7 @@ export class Vault {
     this.session = null;
     this.spaces = new Map();
     this.nodeStatus = new Map();
+    this.kemTried = new Map();
     if (notify) this.emit('lock');
   }
 
@@ -326,7 +331,7 @@ export class Vault {
     if (pushed === rec.header.version) return;
     const node = this.client(url);
     const body = {
-      signPub: rec.signPub, boxPub: rec.boxPub, kdf: rec.kdf, header: rec.header,
+      signPub: rec.signPub, boxPub: rec.boxPub, kemPub: rec.kemPub, kemSig: rec.kemSig, kdf: rec.kdf, header: rec.header,
       authHash: await nodeAuthHash(await nodeAuthToken(fromB64url(rec.secretKey), rec.acct)),
     };
     try {
@@ -339,7 +344,7 @@ export class Vault {
       try { theirs = await openHeader(this.session, remote.header); } catch {
         throw new Error('This account’s passphrase was changed on another device. Lock, then unlock with the new passphrase.');
       }
-      this.session.keyring = mergeKeyrings(this.session.keyring, theirs);
+      adoptKeyring(this.session, mergeKeyrings(this.session.keyring, theirs));
       rec.header.version = Math.max(rec.header.version, remote.header.version);
       await this.persistKeyring();
       await this.loadNewSpaces();
@@ -403,6 +408,7 @@ export class Vault {
     // The node now holds this version, so it can be pinned (see unpinned).
     const entry = this.keyring.spaces[id];
     if (entry && pin(entry, space.membership)) await this.persistKeyring();
+    if (space.canManage()) await this.catchUpGrants(space);
 
     // Push operations this node has not seen from us, then pull what others wrote.
     const ops = await this.db.getOps(id);
@@ -506,6 +512,99 @@ export class Vault {
     return signed;
   }
 
+  // ---- ML-KEM keys of members: grants are hybrid (X25519 + ML-KEM-1024) and need both public keys ----
+
+  /** A member's ML-KEM key as published on one of `nodes`, accepted only when signed by the member's own key. */
+  async lookupKem(member, nodes) {
+    for (const url of nodes) {
+      try {
+        const pub = await this.client(url).request('GET', `/v1/accounts/${member.acct}/public`);
+        if (pub.signPub === member.signPub && await validKem(member.acct, member.signPub, pub.kemPub, pub.kemSig)) return { kemPub: pub.kemPub, kemSig: pub.kemSig };
+      } catch { /* next node */ }
+    }
+    return null;
+  }
+
+  /** ML-KEM keys for the members whose entry has none yet (this account's own included), by account. */
+  async memberKems(space) {
+    const found = new Map();
+    for (const m of space.membership.members.filter((x) => !x.kemPub)) {
+      const kem = m.acct === this.session.acct ? (this.session.kemPub && { kemPub: this.session.kemPub, kemSig: this.session.kemSig })
+        : await this.lookupKem(m, space.membership.nodes || []);
+      if (kem) found.set(m.acct, kem);
+    }
+    return found;
+  }
+
+  /**
+   * Members who were given access before they had an ML-KEM key, or who had none at the last key rotation,
+   * hold no grant. Once a node has their signed key, the owner's or a manager's device adds it to their entry
+   * with a hybrid grant of the profile keys. v1 grants are left to the next rotation, which replaces them.
+   */
+  async catchUpGrants(space) {
+    const waiting = space.membership.members.filter((m) => !m.kemPub && m.acct !== this.session.acct && !space.membership.grants?.[m.acct]
+      && Date.now() - (this.kemTried.get(m.acct) || 0) >= KEM_RETRY_MS);
+    const found = new Map();
+    for (const m of waiting) {
+      this.kemTried.set(m.acct, Date.now());
+      const kem = await this.lookupKem(m, space.membership.nodes || []);
+      if (kem) found.set(m.acct, kem);
+    }
+    if (!found.size) return;
+    await this.updateMembership(space, async (doc) => {
+      for (const m of doc.members) {
+        if (m.kemPub || doc.grants?.[m.acct] || !found.has(m.acct)) continue;
+        Object.assign(m, found.get(m.acct));
+        doc.grants = { ...doc.grants, [m.acct]: await grantFor(doc.space, m, space.rawKeys) };
+      }
+      return doc;
+    });
+  }
+
+  /**
+   * Replace the profile key (a new epoch) after `edit` changed the document. Every other member with an
+   * ML-KEM key gets a hybrid grant of all keys; the grants this replaces, v1 ones included, are gone from the
+   * document nodes store. Records keep their keys: earlier epochs' keys travel inside the new grants.
+   */
+  async rotateKeys(space, edit = () => {}) {
+    const names = (await openMeta(space.membership, space.rawKeys)).names || {};
+    const keys = { ...space.rawKeys };
+    const kems = await this.memberKems(space);
+    await this.updateMembership(space, async (doc) => {
+      await edit(doc, names);
+      for (const m of doc.members) if (!m.kemPub && kems.has(m.acct)) Object.assign(m, kems.get(m.acct));
+      doc.epoch += 1;
+      keys[doc.epoch] = newEpochKey();
+      doc.grants = await regrant(doc, keys, this.session.acct);
+      doc.meta = await sealMeta(doc, keys, { names });
+      return doc;
+    });
+    const entry = this.keyring.spaces[space.id];
+    entry.keys = keys;
+    space.setKeys(keys);
+    await this.persistKeyring();
+  }
+
+  /**
+   * Profiles shared before hybrid wrapping still hold v1 grants (X25519 alone) on their nodes. Who must open
+   * an updated app before the profile key can be replaced without leaving them out.
+   */
+  async keyUpgrade(space) {
+    if (!hasV1Grants(space.membership)) return null;
+    const kems = await this.memberKems(space);
+    return { waiting: space.membership.members.filter((m) => !m.kemPub && !kems.has(m.acct)).map((m) => m.acct) };
+  }
+
+  /** Replace the profile key so no v1 grant is left, once every member has an ML-KEM key. */
+  async upgradeSharing(space) {
+    if (!space.canManage()) throw new Error('Only the owner or a manager can do this');
+    const status = await this.keyUpgrade(space);
+    if (!status) return false;
+    if (status.waiting.length) throw new Error(`${status.waiting.length === 1 ? 'One person needs' : `${status.waiting.length} people need`} to open Evolve Health once first`);
+    await this.rotateKeys(space);
+    return true;
+  }
+
   async members(space) {
     const meta = await openMeta(space.membership, space.rawKeys);
     return space.membership.members.map((m) => ({ ...m, name: meta.names?.[m.acct] || (m.acct === this.session.acct ? 'You' : 'Unnamed'), you: m.acct === this.session.acct }));
@@ -519,8 +618,12 @@ export class Vault {
     const invite = { id: randomId(12), space: space.id, secret: b64url(randomBytes(16)), role, label, createdAt: Date.now(), expiresAt: Date.now() + INVITE_DAYS * 86400000 };
     this.keyring.invites[invite.id] = invite;
     await this.persistKeyring();
+    // The invited person seals their reply to this account's X25519 and ML-KEM keys; the ML-KEM key is too large
+    // for the link (and its QR code), so they fetch it from the node and check it against `oq`.
+    for (const url of nodes) await this.syncAccount(url).catch(() => {});
     const payload = {
-      v: 1, n: nodes, o: this.session.acct, os: this.session.signPub, ob: this.session.boxPub, w: space.membership.owner, s: space.id,
+      v: 1, n: nodes, o: this.session.acct, os: this.session.signPub, ob: this.session.boxPub, oq: b64url(await sha256(fromB64url(this.session.kemPub))),
+      w: space.membership.owner, s: space.id,
       i: invite.id, k: invite.secret, r: role, l: space.profile.name || 'a profile', f: this.keyring.name || '', x: invite.expiresAt,
     };
     return { invite, code: b64url(utf8(JSON.stringify(payload))) };
@@ -535,7 +638,21 @@ export class Vault {
   }
 
   inviteMac(p, me) {
-    return hmac(fromB64url(p.k), canonicalJSON({ invite: p.i, space: p.s, acct: me.acct, signPub: me.signPub, boxPub: me.boxPub, name: me.name }));
+    return hmac(fromB64url(p.k), canonicalJSON({ invite: p.i, space: p.s, acct: me.acct, signPub: me.signPub, boxPub: me.boxPub, kemPub: me.kemPub, kemSig: me.kemSig, name: me.name }));
+  }
+
+  /** The inviter's ML-KEM key from a node that stores hybrid inbox messages, checked against the invite. */
+  async inviterKem(p, url) {
+    const node = this.client(url);
+    if (!(await node.info())?.features?.includes('hybrid-box')) {
+      throw new Error('The invite’s node needs an update (Evolve Health node 0.3.0 or later) before it can pass on your request.');
+    }
+    const pub = await node.request('GET', `/v1/accounts/${p.o}/public`);
+    if (pub.signPub !== p.os || pub.boxPub !== p.ob || !await validKem(p.o, p.os, pub.kemPub, pub.kemSig)
+      || (p.oq && b64url(await sha256(fromB64url(pub.kemPub))) !== p.oq)) {
+      throw new Error('The node does not have the keys this invite names. Ask for a new invite.');
+    }
+    return pub.kemPub;
   }
 
   /** The invited person accepts: their public keys go to the owner's inbox, sealed to the owner. */
@@ -546,7 +663,7 @@ export class Vault {
     if (this.spaces.has(p.s)) throw new Error('You already have access to this profile');
     if (await accountIdFor(fromB64url(p.os)) !== p.o) throw new Error('The invite’s owner key does not match');
     const nodes = p.n.map(normalizeNodeUrl); // kept on the pending entry and the shared profile, not as defaults
-    const me = { acct: this.session.acct, signPub: this.session.signPub, boxPub: this.session.boxPub, name: name || this.keyring.name || '' };
+    const me = { acct: this.session.acct, signPub: this.session.signPub, boxPub: this.session.boxPub, kemPub: this.session.kemPub, kemSig: this.session.kemSig, name: name || this.keyring.name || '' };
     const mac = b64url(await this.inviteMac(p, me));
     const message = { type: 'invite-accept', invite: p.i, space: p.s, ...me, mac };
     const safety = await safetyCode({ acct: p.o, signPub: p.os, boxPub: p.ob }, me);
@@ -557,7 +674,8 @@ export class Vault {
     for (const url of nodes) {
       try {
         await this.syncAccount(url);
-        const sealed = await boxFor(p.ob, utf8(JSON.stringify(message)), `inbox|${p.o}`);
+        const kemPub = await this.inviterKem(p, url);
+        const sealed = await boxFor({ boxPub: p.ob, kemPub }, utf8(JSON.stringify(message)), `inbox|${p.o}`);
         await this.client(url).request('POST', `/v1/accounts/${p.o}/inbox`, { body: sealed });
         sent = true;
         break;
@@ -573,14 +691,16 @@ export class Vault {
     let changed = false;
     for (const msg of messages) {
       try {
-        const body = JSON.parse(fromUtf8(await unbox(this.session.boxKey, this.session.boxPub, msg, `inbox|${this.session.acct}`)));
+        const body = JSON.parse(fromUtf8(await unbox(this.session, msg, `inbox|${this.session.acct}`)));
         const invite = this.keyring.invites[body.invite];
         if (body.type === 'invite-accept' && invite && invite.space === body.space && invite.expiresAt > Date.now()) {
           const expected = await this.inviteMac({ i: invite.id, s: invite.space, k: invite.secret }, body);
-          if (equalBytes(expected, fromB64url(body.mac)) && await accountIdFor(fromB64url(body.signPub)) === body.acct) {
+          // A reply from an app without ML-KEM keys carries none; one that carries a key must have signed it.
+          const kemOk = (body.kemPub === undefined && body.kemSig === undefined) || await validKem(body.acct, body.signPub, body.kemPub, body.kemSig);
+          if (equalBytes(expected, fromB64url(body.mac)) && await accountIdFor(fromB64url(body.signPub)) === body.acct && kemOk) {
             this.keyring.requests = [...(this.keyring.requests || []).filter((r) => r.acct !== body.acct || r.space !== body.space), {
               id: randomId(8), invite: invite.id, space: invite.space, role: invite.role, label: invite.label,
-              acct: body.acct, signPub: body.signPub, boxPub: body.boxPub, name: body.name, at: msg.at,
+              acct: body.acct, signPub: body.signPub, boxPub: body.boxPub, kemPub: body.kemPub, kemSig: body.kemSig, name: body.name, at: msg.at,
               code: await safetyCode({ acct: this.session.acct, signPub: this.session.signPub, boxPub: this.session.boxPub }, body),
             }];
             changed = true;
@@ -604,6 +724,10 @@ export class Vault {
     const space = req && this.spaces.get(req.space);
     if (!space) throw new Error('That request is no longer valid');
     const member = { acct: req.acct, role: req.role, signPub: req.signPub, boxPub: req.boxPub, since: Date.now() };
+    // A request from an app without ML-KEM keys: their key may be on a node by now. Without one they join with
+    // no grant, and get it once they publish a key (catchUpGrants); until then the profile stays pending for them.
+    const kem = req.kemPub ? { kemPub: req.kemPub, kemSig: req.kemSig } : await this.lookupKem(member, space.membership.nodes || []);
+    if (kem) Object.assign(member, kem);
     const before = space.membership.former?.find((m) => m.acct === req.acct);
     if (member.role === 'viewer') member.writeUntil = before ? before.writeUntil ?? before.removed : 0;
     const names = (await openMeta(space.membership, space.rawKeys)).names || {};
@@ -611,7 +735,9 @@ export class Vault {
       doc.members = [...doc.members.filter((m) => m.acct !== member.acct), member];
       doc.former = (doc.former || []).filter((m) => m.acct !== member.acct);
       if (member.role === 'manager') doc.certs = { ...doc.certs, [member.acct]: await certifyManager(this.session, doc, member) };
-      doc.grants = { ...doc.grants, [member.acct]: await grantFor(doc.space, member, space.rawKeys) };
+      doc.grants = { ...doc.grants };
+      if (member.kemPub) doc.grants[member.acct] = await grantFor(doc.space, member, space.rawKeys);
+      else delete doc.grants[member.acct];
       doc.meta = await sealMeta(doc, space.rawKeys, { names: { ...names, [member.acct]: req.name || req.label || 'Caregiver' } });
       return doc;
     });
@@ -638,26 +764,15 @@ export class Vault {
 
   /** Remove someone and rotate the profile key: what a device writes once it has the new membership is unreadable to them. */
   async removeMember(space, acct) {
-    const names = (await openMeta(space.membership, space.rawKeys)).names || {};
-    const keys = { ...space.rawKeys };
-    await this.updateMembership(space, async (doc) => {
+    await this.rotateKeys(space, (doc, names) => {
       const m = doc.members.find((x) => x.acct === acct);
       if (!m || m.role === 'owner') throw new Error('The owner cannot be removed');
       doc.members = doc.members.filter((x) => x.acct !== acct);
       const writeUntil = m.role === 'viewer' ? m.writeUntil ?? doc.updatedAt : this.clock.time();
       doc.former = [...(doc.former || []), { acct: m.acct, signPub: m.signPub, removed: Date.now(), writeUntil }];
       const certs = { ...doc.certs }; delete certs[acct]; doc.certs = certs;
-      doc.epoch += 1;
-      keys[doc.epoch] = newEpochKey();
-      doc.grants = await regrant(doc, keys, this.session.acct);
       delete names[acct];
-      doc.meta = await sealMeta(doc, keys, { names });
-      return doc;
     });
-    const entry = this.keyring.spaces[space.id];
-    entry.keys = keys;
-    space.setKeys(keys);
-    await this.persistKeyring();
   }
 
   /** Invited person: check whether the owner has approved, then load the profile. */

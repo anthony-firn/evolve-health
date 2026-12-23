@@ -1,12 +1,17 @@
-// Accounts ("signing up"). There is no server account: signing up creates two key pairs on this
-// device and seals them, with the list of profiles this person can open, into a keyring.
+// Accounts ("signing up"). There is no server account: signing up creates three key pairs on this
+// device (Ed25519, X25519, ML-KEM-1024) and seals them, with the list of profiles this person can
+// open, into a keyring.
 //
 // The keyring key comes from BOTH the passphrase (Argon2id) and a random 128-bit Secret Key
 // printed on the Emergency Kit. A storage node only ever receives the sealed keyring, so it cannot
 // guess the passphrase offline without also having the Secret Key.
 import { b64url, fromB64url, concat, utf8, fromUtf8, randomBytes, base32, fromBase32, groupCode } from '../lib/bytes.mjs';
-import { aesKey, seal, open, hkdf, sha256, generateSigning, generateBox, importSigner, importBoxKey, accountIdFor } from '../lib/crypto.mjs';
+import { aesKey, seal, open, hkdf, sha256, sign, generateSigning, generateBox, generateKem, importSigner, importBoxKey, accountIdFor } from '../lib/crypto.mjs';
 import { argon2id, ACCOUNT_KDF } from '../lib/kdf.mjs';
+import { kemText } from './membership.mjs';
+
+/** Keyring format: 1 had Ed25519 and X25519 keys; 2 adds `kems`, ML-KEM-1024 keys (see migrateKeyring). */
+export const KEYRING_VERSION = 2;
 
 export const normalizePassphrase = (p) => p.normalize('NFKC').trim();
 
@@ -31,29 +36,65 @@ async function sealKeyringWith(amk, keyring, version) {
   return { version, c: b64url(await seal(amk, utf8(JSON.stringify(keyring)), headerAad(keyring.acct, version))) };
 }
 
+/** A new ML-KEM-1024 key for the keyring, signed by the account so others can check it came from it. */
+async function newKem(signer, acct) {
+  const { seed, pub } = await generateKem();
+  const entry = { seed: b64url(seed), pub: b64url(pub), at: Date.now() };
+  seed.fill(0);
+  entry.sig = b64url(await sign(signer, kemText(acct, entry.pub)));
+  return entry;
+}
+
+// Oldest first. Every key stays in the keyring (boxes sealed to any of them still open); the oldest is the
+// one published, so two devices that each added one settle on the same key once their keyrings merge.
+const kemOrder = (a, b) => a.at - b.at || (a.pub < b.pub ? -1 : a.pub > b.pub ? 1 : 0);
+
+/** Point the session (and its account record) at `keyring`, including its ML-KEM keys. */
+export function adoptKeyring(session, keyring) {
+  session.keyring = keyring;
+  const kems = [...(keyring.kems || [])].sort(kemOrder);
+  session.kemKeys = kems.map((k) => ({ seed: fromB64url(k.seed), pub: k.pub }));
+  session.kemPub = kems[0]?.pub;
+  session.kemSig = kems[0]?.sig;
+  if (session.kemPub) Object.assign(session.record, { kemPub: session.kemPub, kemSig: session.kemSig });
+  return session;
+}
+
 async function sessionFrom(record, keyring, amk) {
-  return {
+  return adoptKeyring({
     acct: record.acct,
     record,
-    keyring,
     amk,
     signer: await importSigner(fromB64url(keyring.sign)),
     boxKey: await importBoxKey(fromB64url(keyring.box)),
     signPub: keyring.signPub,
     boxPub: keyring.boxPub,
-  };
+  }, keyring);
+}
+
+/**
+ * A version 1 keyring gains an ML-KEM-1024 key pair when it is unlocked, and is sealed again as version 2
+ * (header version + 1). Nothing else changes. The caller saves the account record (`session.migrated`).
+ */
+async function migrateKeyring(session) {
+  session.keyring.kems = [await newKem(session.signer, session.acct)];
+  session.keyring.v = KEYRING_VERSION;
+  adoptKeyring(session, session.keyring);
+  await saveKeyring(session);
+  session.migrated = true;
 }
 
 export async function createAccount({ passphrase, name = '', kdf = ACCOUNT_KDF, sample = false }) {
   const signing = await generateSigning();
   const box = await generateBox();
   const acct = await accountIdFor(signing.pub);
+  const kem = await newKem(await importSigner(signing.pkcs8), acct);
   const secretKey = randomBytes(16);
   const kdfParams = { ...kdf, salt: b64url(randomBytes(16)) };
   const amk = await deriveAccountKey(passphrase, secretKey, kdfParams, acct);
   const keyring = {
-    v: 1, acct, name,
-    sign: b64url(signing.pkcs8), box: b64url(box.pkcs8),
+    v: KEYRING_VERSION, acct, name,
+    sign: b64url(signing.pkcs8), box: b64url(box.pkcs8), kems: [kem],
     signPub: b64url(signing.pub), boxPub: b64url(box.pub),
     nodes: [], spaces: {}, invites: {}, pending: [],
     prefs: { autoLockMinutes: 10 },
@@ -61,7 +102,7 @@ export async function createAccount({ passphrase, name = '', kdf = ACCOUNT_KDF, 
   };
   signing.pkcs8.fill(0); box.pkcs8.fill(0);
   const record = {
-    acct, signPub: keyring.signPub, boxPub: keyring.boxPub, kdf: kdfParams,
+    acct, signPub: keyring.signPub, boxPub: keyring.boxPub, kemPub: kem.pub, kemSig: kem.sig, kdf: kdfParams,
     secretKey: b64url(secretKey), label: name, createdAt: Date.now(), sample,
     header: await sealKeyringWith(amk, keyring, 1),
   };
@@ -73,7 +114,9 @@ export async function unlock(record, passphrase) {
   const amk = await deriveAccountKey(passphrase, fromB64url(record.secretKey), record.kdf, record.acct);
   const keyring = JSON.parse(fromUtf8(await open(amk, fromB64url(record.header.c), headerAad(record.acct, record.header.version))));
   if (keyring.acct !== record.acct) throw new Error('This keyring belongs to a different account');
-  return sessionFrom(record, keyring, amk);
+  const session = await sessionFrom(record, keyring, amk);
+  if (!keyring.kems?.length) await migrateKeyring(session);
+  return session;
 }
 
 /** Decrypt a header fetched from a node with an existing unlocked session's key. */
@@ -98,8 +141,9 @@ export async function changePassphrase(session, passphrase) {
 
 /** Union of two keyrings, used when two devices changed the account at the same time. */
 export function mergeKeyrings(a, b) {
-  const out = structuredClone(a.updatedAt >= b.updatedAt ? a : b);
-  const other = out === a ? b : a;
+  const newer = a.updatedAt >= b.updatedAt ? a : b;
+  const other = newer === a ? b : a; // (comparing the clone to `a` was never true, so a newer local keyring merged with itself)
+  const out = structuredClone(newer);
   for (const [id, entry] of Object.entries(other.spaces || {})) {
     const mine = out.spaces[id];
     if (!mine) { out.spaces[id] = structuredClone(entry); continue; }
@@ -112,6 +156,8 @@ export function mergeKeyrings(a, b) {
   out.requests = [...new Map([...(other.requests || []), ...(out.requests || [])].map((r) => [r.id, r])).values()];
   out.pending = [...pending.values()].filter((p) => !out.spaces[p.space]);
   out.nodes = [...new Set([...(out.nodes || []), ...(other.nodes || [])])];
+  const kems = new Map([...(other.kems || []), ...(out.kems || [])].map((k) => [k.pub, k]));
+  if (kems.size) Object.assign(out, { kems: [...kems.values()].sort(kemOrder), v: Math.max(a.v || 1, b.v || 1, KEYRING_VERSION) });
   return out;
 }
 

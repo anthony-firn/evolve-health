@@ -32,8 +32,8 @@ Please use GitHub's private vulnerability reporting on this repository rather th
   device can read what you can read. Evolve Health locks after inactivity (10 minutes by default).
 - **The code you run.** Like every web app, the code comes from the site that serves it. If that site were
   compromised it could serve code that leaks keys. To remove that trust, run your own copy (`node
-  node/server.mjs --app web`) or install it from a reviewed checkout. The one compiled file, the Argon2id
-  module `web/src/lib/argon2.wasm`, builds reproducibly from `crates/argon2-wasm` and the crates vendored there
+  node/server.mjs --app web`) or install it from a reviewed checkout. The one compiled file, the Argon2id and
+  ML-KEM-1024 module `web/src/lib/argon2.wasm`, builds reproducibly from `crates/argon2-wasm` and the crates vendored there
   (unchanged from crates.io, which CI checks): CI rebuilds it offline with the pinned Rust toolchain and fails
   unless the committed file is byte-identical, and `tools/build_wasm.sh`
   rebuilds it for your own check (CI checks this on Linux x86-64; other hosts have not been tried).
@@ -59,15 +59,16 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | Passphrase stretching | Argon2id, m = 64 MiB, t = 3, p = 1, 16-byte salt (Rust `argon2` crate compiled to WebAssembly, run in a worker) |
 | Account key | HKDF-SHA-256(Argon2id(passphrase) followed by the Secret Key, info = account id), used as an AES-256-GCM key |
 | Node sign-in proof | HKDF-SHA-256(Secret Key); the node stores only its SHA-256 |
-| Identity | Ed25519 signing key and X25519 key per account (Web Crypto); account id = first 128 bits of SHA-256(Ed25519 public key) |
+| Identity | Ed25519 signing key and X25519 key per account (Web Crypto), and an ML-KEM-1024 key (FIPS 203, libcrux-ml-kem compiled to WebAssembly) whose public key the account signs; account id = first 128 bits of SHA-256(Ed25519 public key) |
 | Profile data | Random 256-bit key per profile epoch; operations padded to buckets from 256 B to 64 KiB, AES-256-GCM, Ed25519-signed |
 | Files | Random 256-bit key per file, 256 KiB chunks, AES-256-GCM, addressed by SHA-256 of ciphertext |
-| Key sharing | Ephemeral X25519 + HKDF-SHA-256 + AES-256-GCM to each member's X25519 key |
+| Key sharing | Hybrid: ephemeral X25519 and ML-KEM-1024 encapsulation to each member's two keys; HKDF-SHA-256 over both shared secrets, bound to both ciphertexts, both public keys and the context; AES-256-GCM (exact construction in docs/protocol.md). Grants from before (X25519 alone) are still read and are removed from the document at the next key rotation |
 | Invites | 128-bit invite secret; acceptance is HMAC'd and sealed to the inviter; 12-digit safety code from both parties' keys |
 | Shares | Random 128-bit secret, plus Argon2id(PIN) (m = 19 MiB, t = 2), into HKDF-SHA-256, then AES-256-GCM over deflated, padded JSON; salt from HKDF(secret). Hosted shares with a PIN: a separate HKDF proof of the PIN, of which the node stores only the SHA-256 |
 | Requests to nodes | Ed25519 over method, path, timestamp and SHA-256 of the body |
 
-Signing and X25519 operations use non-extractable Web Crypto key handles. While a vault is unlocked, the
+Signing and X25519 operations use non-extractable Web Crypto key handles; ML-KEM runs in a fresh WebAssembly
+instance per operation whose buffers are zeroed afterwards, from the seed held in the keyring. While a vault is unlocked, the
 decrypted keyring (which includes those private keys and the profile keys) is also held in page memory,
 because it must be re-sealed when it changes and profile keys must be re-wrapped for new members. Locking
 drops it.
@@ -115,7 +116,17 @@ drops it.
 - A cancelled invite can come back after two devices' keyrings are merged, and requests from one invite
   stay approvable after it is used.
 - A manager can change another member's encryption key entry or the node list; membership documents have
-  no member limit, so a very large one is slow to verify.
+  no member limit, so a very large one is slow to verify. An ML-KEM key in an entry must carry the member's
+  own signature, but that signature is Ed25519.
+- Post-quantum protection covers key wrapping only. Signatures (membership, operations, requests, a
+  member's signature on their ML-KEM key) are Ed25519, which a quantum computer could forge; that needs an
+  active attacker at that time, not stored copies. Grants written before hybrid wrapping, and anything a
+  node or an eavesdropper copied while they existed, stay readable to whoever later breaks X25519: key
+  rotation removes them from the document but cannot recall copies, and records are not re-encrypted, so
+  records written before the rotation remain readable with keys from such copies. The Secret Key and
+  share secrets are 128 bits.
+- A member whose app has no ML-KEM key yet gets no grant when the key is rotated, and cannot read records
+  written after it until their app publishes one and an owner's or manager's device adds their grant.
 - Storage is isolated per origin: serve the app from an origin no other app uses.
 - No time-delayed emergency access yet.
 - No independent audit by a third party, and no fuzzing beyond the tests in `tests/`.

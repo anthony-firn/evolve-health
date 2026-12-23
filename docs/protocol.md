@@ -1,12 +1,16 @@
-# Evolve Health protocol (v1)
+# Evolve Health protocol (v1, with v2 key wrapping)
 
 Encodings: base64url without padding for binary fields; JSON bodies; Ed25519 signatures (64 bytes);
-AES-256-GCM output is `iv (12 bytes) ‖ ciphertext ‖ tag (16 bytes)`.
+AES-256-GCM output is `iv (12 bytes) ‖ ciphertext ‖ tag (16 bytes)`. `lp(x)` is the length of `x` as 4
+bytes, big-endian, followed by `x`. ML-KEM-1024 is FIPS 203 (libcrux-ml-kem, compiled into
+`web/src/lib/argon2.wasm`): encapsulation key 1,568 bytes, decapsulation key 3,168 bytes, ciphertext
+1,568 bytes, shared secret 32 bytes.
 
 ## Accounts
 
 ```
 signPub, boxPub   Ed25519 / X25519 public keys (raw, 32 bytes each)
+kemPub, kemSig    ML-KEM-1024 encapsulation key (1,568 bytes) and Ed25519(account, "EHkem1|" + acct + "|" + kemPub)
 acct              base64url(SHA-256(signPub)[0..16])
 kdf               { alg: "argon2id", m: 65536, t: 3, p: 1, salt }
 secretKey         16 random bytes, shown as EH1-XXXXX-… (Crockford base32); never sent to a node
@@ -17,6 +21,13 @@ nodeAuth          HKDF-SHA-256(secretKey, info = "evolve-health/v1/node-auth|" +
 
 The keyring holds the private keys (PKCS#8), the profile keys by epoch, node addresses, open invites,
 pending acceptances and preferences. Concurrent keyring edits from two devices are merged as a union.
+
+Keyring `v: 2` adds `kems: [{ seed, pub, sig, at }]`: ML-KEM-1024 key pairs, each kept as its 64-byte
+seed `d ‖ z` (the key pair is ML-KEM.KeyGen_internal(d, z)), with the public key, its `kemSig` and the
+time it was made. A `v: 1` keyring gains one key pair the first time it is unlocked, and is sealed again
+as `v: 2` under the next header version; nothing else in it changes. Merging keeps every key pair (union
+by `pub`), so boxes sealed to any of them still open; the oldest (`at`, then `pub`) is the one published,
+so two devices that each added one settle on the same key.
 For each profile it also pins `owner` and the highest membership `version` and `epoch` a node has held:
 raised only for a document fetched from a node or accepted by one, never for a change no node has
 accepted, so a new device can always open what the nodes hold. A document from a node for another
@@ -46,9 +57,9 @@ Operations dated more than 10 minutes ahead of the reader's clock are held back 
 
 ```
 { v: 1, space, kind, owner, version, epoch, nodes,
-  members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, since, writeUntil? }],
+  members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, kemPub?, kemSig?, since, writeUntil? }],
   former:  [{ acct, signPub, removed, writeUntil? }],
-  grants:  { acct: box(member.boxPub, { space, keys: { epoch: key } }, "grant|space|acct") },
+  grants:  { acct: box(member, { space, keys: { epoch: key } }, "grant|space|acct") },
   certs:   { managerAcct: Ed25519(owner, "EHmgr1|space|acct|signPub") },
   meta:    AES-GCM(key[epoch], { names }, "meta|space"),
   signer, updatedAt, sig }
@@ -56,7 +67,8 @@ Operations dated more than 10 minutes ahead of the reader's clock are held back 
 
 Accepted after a previous version when: same space and owner, higher version, epoch not lower, signer is
 the owner or a certified manager of the previous version, managers did not change managers or
-certificates, and every member's id matches its key. A first-seen document must be signed by the owner
+certificates, every member's id matches its key, and a member's `kemPub`, when listed, comes with a
+`kemSig` that verifies under that member's `signPub`. A first-seen document must be signed by the owner
 or by a manager holding an owner certificate (version 1 always by the owner).
 
 Clients accept an operation from a helper or above at any time, and from a viewer or former member only
@@ -66,16 +78,59 @@ document's `updatedAt` for viewers and `removed` for former members; the next ch
 client writes the viewer fallback down so it does not move. Nodes cannot read clock readings and do not
 apply this rule.
 
-`box(pub, m, ctx)`: ephemeral X25519 → shared secret → HKDF-SHA-256(salt = epk ‖ pub,
-info = "evolve-health/v1/box|" + ctx) → AES-GCM(m, aad = ctx); sent as `{ e: epk, c }`.
+**Key wrapping.** Every box is now written as v2; v1 boxes are still read.
+
+`box(recipient, m, ctx)`, v2, hybrid, to the recipient's X25519 key `pkX` (`boxPub`) and ML-KEM-1024 key
+`pkM` (`kemPub`):
+
+```
+(esk, epk) = X25519 key pair, fresh
+ssX        = X25519(esk, pkX)                       (32 bytes; all zero is refused)
+(ctM, ssM) = ML-KEM-1024.Encaps(pkM)                (pkM passes the FIPS 203 encapsulation key check)
+T          = SHA-256(lp(ctx) ‖ lp(ctM) ‖ lp(epk) ‖ lp(pkM) ‖ lp(pkX))
+K          = HKDF-SHA-256(IKM = ssM ‖ ssX, salt = 32 zero bytes, info = "evolve-health/v2/hybrid-box" ‖ T, L = 32)
+c          = AES-256-GCM(K, m, aad = "evolve-health/v2/box|" + ctx)
+sent as      { v: 2, e: epk, k: ctM, c }
+```
+
+Opening computes `ssX = X25519(sk, epk)` and `ssM = ML-KEM-1024.Decaps(dk, ctM)` and the same `K`. Both
+shared secrets, both ciphertexts (`epk` is the X25519 one), both recipient public keys and the context
+go into `K`, as in X-Wing, so changing, removing or swapping either half, or reusing one half from
+another box, gives another key and the tag fails. (ML-KEM's implicit rejection turns a changed `ctM` into
+an unrelated `ssM`, not an error.) A box with `v: 2` must carry `k`; one with `k` must say `v: 2`; any
+other `v` is refused, so a v2 box cannot be read as v1 and a v1 box cannot pass as v2 (the labels and the
+key derivation differ).
+
+v1 (read only, X25519 alone, written before hybrid wrapping): ephemeral X25519 → shared secret →
+HKDF-SHA-256(salt = epk ‖ pub, info = "evolve-health/v1/box|" + ctx) → AES-GCM(m, aad = ctx); sent as
+`{ e: epk, c }` with no `v` and no `k`.
+
+**Who gets a grant.** Grants are written only in v2, so a member needs a `kemPub`: from their entry, from
+their request, or from `GET /v1/accounts/:acct/public` on the profile's nodes, accepted only with a valid
+`kemSig` under the `signPub` in their entry, and then recorded in the entry. A member without one yet
+(an app from before ML-KEM) is added or kept without a grant and keeps the profile keys they already
+hold; the owner's or a manager's device checks the nodes again (at most every 10 minutes per member) and,
+once it finds a signed key, adds it to the entry with a v2 grant of every key it holds.
+
+**Key rotation** (removing someone, or the owner or a manager choosing "Update protection") adds an epoch
+with a new random key and replaces `grants` with v2 grants of all keys for every member except the person
+rotating, so no v1 grant is left in the document nodes store. The explicit update waits until every
+member has a `kemPub`; a removal does not wait, and members without one are caught up as above. Records
+are not re-encrypted: earlier epochs' keys travel inside the new grants, and records written from then on
+use the new key.
 
 ## Invites
 
-The invite link carries `{ n: nodes, o: inviter, os, ob: inviter keys, w: owner, s: space, i: id,
-k: 16-byte secret, r: role, l: profile name, f: inviter name, x: expiry }` in the URL fragment.
-The invited person posts `box(ob, { type: "invite-accept", invite, space, acct, signPub, boxPub, name,
-mac: HMAC-SHA-256(k, canonical{ invite, space, acct, signPub, boxPub, name }) }, "inbox|" + inviter)`
-to the inviter's inbox. Both sides show a safety code: the first 64 bits of SHA-256 over both parties'
+The invite link carries `{ n: nodes, o: inviter, os, ob: inviter keys, oq: SHA-256(inviter kemPub),
+w: owner, s: space, i: id, k: 16-byte secret, r: role, l: profile name, f: inviter name, x: expiry }` in
+the URL fragment. The ML-KEM key itself does not fit the link's QR code: the invited person fetches it with
+`GET /v1/accounts/:o/public` from a node that lists `hybrid-box`, and uses it only if `signPub` and
+`boxPub` match `os` and `ob`, `kemSig` verifies under `os`, and its SHA-256 is `oq` (links made before
+`oq` existed rely on `kemSig` alone). They post `box({ ob, kemPub }, { type: "invite-accept", invite,
+space, acct, signPub, boxPub, kemPub, kemSig, name, mac: HMAC-SHA-256(k, canonical{ invite, space, acct,
+signPub, boxPub, kemPub, kemSig, name }) }, "inbox|" + inviter)` to the inviter's inbox. A reply from an
+app before ML-KEM carries no `kemPub` (and was sealed in v1); a reply that carries one must have a valid
+`kemSig`. Both sides show a safety code: the first 64 bits of SHA-256 over both parties'
 `acct:signPub:boxPub` (sorted) as 12 decimal digits. The inviter approves by adding the member and a
 grant to the membership; the invited person verifies the inviter's keys against the link before using it.
 
@@ -114,12 +169,12 @@ node, so another node holding the same account would accept it within that time.
 
 | Method and path | Who | |
 |---|---|---|
-| `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, name, registration, features, limits }`; `features` lists `share-pin` from 0.2.0, and clients publish a share with a PIN only to nodes that list it |
-| `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, authHash, kdf, header }` (keys and authHash 43 characters, kdf Argon2id parameters); header version must increase |
-| `GET /v1/accounts/:acct/public` | anyone | public keys |
+| `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, name, registration, features, limits }`; `features` lists `share-pin` from 0.2.0, and clients publish a share with a PIN only to nodes that list it; `hybrid-box` from 0.3.0, and clients send invite replies only through nodes that list it |
+| `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, kemPub?, kemSig?, authHash, kdf, header }` (keys and authHash 43 characters, `kemPub` 2,091 and `kemSig` 86, given together and checked by shape only; kdf Argon2id parameters); header version must increase; a request without `kemPub` keeps the stored one |
+| `GET /v1/accounts/:acct/public` | anyone | public keys: `signPub`, `boxPub`, and `kemPub` with `kemSig` once the account has published them |
 | `GET /v1/accounts/:acct/header` | `Bearer nodeAuth` or the account | sealed keyring, for signing in on a new device |
 | `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares; refused (409) while it owns profiles on the node |
-| `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ e, c }`, at most 16 KiB, 200 waiting |
+| `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (or v1 `{ e, c }`), at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
 | `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership |
 | `GET /v1/spaces/:space` | members and former members | membership and sequence number (former members, so their devices can verify a removal) |
