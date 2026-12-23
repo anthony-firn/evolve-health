@@ -214,7 +214,7 @@ export class StorageNode {
     } else if (!a || b64url(await sha256(fromB64url(token))) !== a.authHash) {
       throw new HttpError(404, 'No account with that Emergency Kit on this node');
     }
-    return json(200, { acct, signPub: a.signPub, boxPub: a.boxPub, kdf: a.kdf, header: a.header });
+    return json(200, { acct, signPub: a.signPub, boxPub: a.boxPub, kemPub: a.kemPub, kemSig: a.kemSig, kdf: a.kdf, header: a.header });
   }
 
   // ---- inbox: small sealed messages anyone may leave for an account (invite replies) ----

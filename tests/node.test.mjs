@@ -253,6 +253,8 @@ test('nodes keep accounts\' signed ML-KEM keys and hybrid inbox messages, and sa
   overQ[0] = 0xff; overQ[1] |= 0x0f; // the first coefficient is 4095, not below q = 3329
   await assert.rejects(put({ kemPub: b64url(overQ), kemSig: rec.kemSig }), /Bad ML-KEM key/, 'the FIPS 203 encapsulation key check');
   assert.equal((await (await fetch(`${url}/v1/accounts/${acct}/public`)).json()).kemPub, v.session.kemPub, 'the key is unchanged');
+  const header = await v.client(url).request('GET', `/v1/accounts/${acct}/header`, { session: v.session });
+  assert.deepEqual([header.kemPub, header.kemSig], [rec.kemPub, rec.kemSig], 'with the sealed keyring, so a new device notices a keyring that lost it');
 
   const post = (body) => fetch(`${url}/v1/accounts/${acct}/inbox`, { method: 'POST', body: JSON.stringify(body) });
   const k = b64url(new Uint8Array(1568));

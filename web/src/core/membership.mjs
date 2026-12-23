@@ -5,7 +5,7 @@
 // The document also carries each member's copy of the profile keys, wrapped to that member's
 // X25519 and ML-KEM-1024 keys together: the node stores the wrapped copies but can open none of them.
 import { b64url, fromB64url, canonicalJSON, utf8, fromUtf8, randomBytes } from '../lib/bytes.mjs';
-import { sign, verify, boxFor, unbox, accountIdFor, aesKey, seal, open } from '../lib/crypto.mjs';
+import { sign, verify, boxFor, unbox, accountIdFor, aesKey, seal, open, sha256 } from '../lib/crypto.mjs';
 import { mlkemPublicKeyOk } from '../lib/mlkem.mjs';
 
 export const ROLES = { viewer: 1, contributor: 2, manager: 3, owner: 4 };
@@ -36,6 +36,24 @@ export async function validKem(acct, signPub, kemPub, kemSig) {
  * hybrid wrapping cannot add a v1 grant again: its change is refused with a message to update the app.
  */
 export const GRANTS_V = 2;
+/**
+ * checkMembership's answer for a v1 grant in a document marked `grantsV: 2`: an app from before hybrid wrapping
+ * wrote it through a node from before 0.3.0 (newer nodes refuse it). It may hold the current key (see
+ * Vault.syncMembership).
+ */
+export const V1_GRANT_AFTER_UPGRADE = 'grant from before hybrid wrapping: update Evolve Health to change this profile';
+
+/**
+ * `keyCheck` in a membership document, "<epoch>.<fingerprint>": a public fingerprint of one epoch's profile key,
+ * set when the profile is made and at every key rotation, so clients and nodes can refuse a document that changes
+ * the key without a new epoch (two devices that each made a key for the same epoch). Reveals nothing about the
+ * 256-bit key. An app from before keyCheck keeps the field through its own rotation, so one naming an earlier
+ * epoch than the document's says nothing about the current key.
+ */
+export const epochKeyCheck = async (space, epoch, key) => `${epoch}.${b64url(await sha256(utf8(`EHkey1|${space}|${epoch}|${key}`)))}`;
+/** True when `doc.keyCheck` is for the document's current epoch. */
+export const keyCheckCurrent = (doc) => typeof doc?.keyCheck === 'string' && Number(doc.keyCheck.split('.')[0]) === doc.epoch;
+const KEY_CHECK = /^[1-9][0-9]{0,15}\.[A-Za-z0-9_-]{43}$/;
 
 export const memberOf = (doc, acct) => doc?.members?.find((m) => m.acct === acct) || null;
 export const roleOf = (doc, acct) => memberOf(doc, acct)?.role || null;
@@ -78,12 +96,14 @@ export async function checkMembership(doc, previous = null) {
   }
   for (const m of doc.members.filter((x) => x.role === 'manager')) if (!await hasValidCert(doc, m)) return 'manager not certified by owner';
   if (doc.grantsV !== undefined && doc.grantsV !== GRANTS_V) return 'malformed';
-  if (doc.grantsV === GRANTS_V && Object.values(doc.grants || {}).some((g) => g?.v !== 2)) return 'grant from before hybrid wrapping: update Evolve Health to change this profile';
+  if (doc.keyCheck !== undefined && !(typeof doc.keyCheck === 'string' && KEY_CHECK.test(doc.keyCheck) && Number(doc.keyCheck.split('.')[0]) <= doc.epoch)) return 'malformed';
   if (previous) {
     if (previous.space !== doc.space || previous.owner !== doc.owner) return 'ownership changed';
     if (doc.version <= previous.version) return 'not newer';
     if (doc.epoch < previous.epoch) return 'epoch went backwards';
     if (previous.grantsV === GRANTS_V && doc.grantsV !== GRANTS_V) return 'hybrid grants undone: update Evolve Health to change this profile';
+    if (previous.keyCheck !== undefined && doc.keyCheck === undefined) return 'malformed';
+    if (keyCheckCurrent(previous) && doc.epoch === previous.epoch && doc.keyCheck !== previous.keyCheck) return 'profile key changed without a new epoch';
   }
   const authority = previous || doc;
   const signer = memberOf(authority, doc.signer);
@@ -97,6 +117,8 @@ export async function checkMembership(doc, previous = null) {
     if (managers(doc) !== managers(previous) || canonicalJSON(doc.certs || {}) !== canonicalJSON(previous.certs || {})) return 'manager changed managers';
   }
   if (!await verify(signer.signPub, doc.sig, `EHmem1|${unsigned(doc)}`)) return 'bad signature';
+  // Last, so this answer means everything else about the document verified (see Vault.syncMembership).
+  if (doc.grantsV === GRANTS_V && hasV1Grants(doc)) return V1_GRANT_AFTER_UPGRADE;
   return null;
 }
 
@@ -140,10 +162,14 @@ export const hasV1Grants = (doc) => Object.values(doc?.grants || {}).some((g) =>
 
 /**
  * True for a shared profile whose current key may have been wrapped in v1 (X25519 alone) at some point: it
- * was shared before hybrid wrapping and has not been through a key rotation since (no `grantsV`). The
- * upgrade replaces the key, so records written afterwards are safe from copies of the old grants.
+ * was shared before hybrid wrapping (it has grants or more than one member; a v1 grant may also have been
+ * deleted without a rotation) and has not been through a key rotation since (no `grantsV`). The upgrade
+ * replaces the key, so records written afterwards are safe from copies of the old grants.
  */
-export const needsKeyUpgrade = (doc) => doc?.grantsV !== GRANTS_V && Object.keys(doc?.grants || {}).length > 0;
+export const needsKeyUpgrade = (doc) => (doc?.grantsV !== GRANTS_V && (Object.keys(doc?.grants || {}).length > 0 || (doc?.members?.length || 0) > 1))
+  || keyExposedAfterUpgrade(doc);
+/** A v1 grant in a document marked `grantsV: 2` (see V1_GRANT_AFTER_UPGRADE): the key is replaced without waiting. */
+export const keyExposedAfterUpgrade = (doc) => doc?.grantsV === GRANTS_V && hasV1Grants(doc);
 
 export const newEpochKey = () => b64url(randomBytes(32));
 

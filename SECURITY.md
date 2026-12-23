@@ -71,7 +71,8 @@ Signing and X25519 operations use non-extractable Web Crypto key handles. ML-KEM
 instance per operation: the buffers it is given through `eh_alloc` (seed, private key, ciphertext, shared
 secret) are zeroed by `eh_free` before the instance is dropped, but the rest of its memory, such as the stack
 of the key derivation, is left to garbage collection. The ML-KEM seeds stay in page memory while the vault is
-unlocked: as text in the decrypted keyring, and as one byte array per key, which locking zeroes. While a vault
+unlocked: as text in the decrypted keyring, and as one byte array per key, which locking zeroes (as does a
+keyring change that drops a key). While a vault
 is unlocked, the decrypted keyring (which includes those private keys and the profile keys) is held in page
 memory, because it must be re-sealed when it changes and profile keys must be re-wrapped for new members.
 Locking drops it; text copies are released, not zeroed.
@@ -135,6 +136,10 @@ Locking drops it; text copies are released, not zeroed.
     hybrid grants. Those written before it are not re-encrypted, and nodes keep them: they stay readable
     with keys from copies of the old grants (a node's own storage or backups, or anyone who copied them),
     which the upgrade removes from the document but cannot recall.
+  - After the upgrade, an app from before hybrid wrapping can still put a v1 grant of the current key in the
+    document through a node from before version 0.3.0 (newer nodes refuse it). Updated apps refuse that
+    document; the next sync of the owner's or a manager's device takes the change and replaces the key at
+    once, without waiting for anyone. Records and files written in between use the exposed key.
   Profiles created since, and profiles never shared, have no such grants.
 - ML-KEM keys cannot be rotated or revoked yet: a member's signature on their key never expires, and the
   oldest key in their keyring stays the one published. Someone with a member's ML-KEM seed (and X25519 key)
@@ -142,9 +147,15 @@ Locking drops it; text copies are released, not zeroed.
 - A member whose app has no usable ML-KEM key (none yet, or a published one that fails the FIPS 203 check)
   gets no grant when the key is rotated, and cannot read records written after it until their app
   publishes one and an owner's or manager's device adds their grant.
-- A key rotation takes effect once one node accepts it. A profile on several nodes can still fork when two
-  devices rotate at the same moment and each is accepted by a different node: records written under the
-  key the other devices did not take stay unreadable to them.
+- Membership changes and key rotations take effect once one node accepts them; when none does, nothing
+  changes on the device, so changing who has access needs a node to be reachable (records do not). Every
+  membership document names its current profile key by a public fingerprint, and clients and nodes refuse a
+  document that changes the key without a new epoch, so two devices that each made a key for one epoch can
+  never replace one with the other: a device keeps every profile key it has held. A profile on several nodes
+  can still fork when two devices change it at the same moment and each is accepted by a different node:
+  devices then settle on the document of the profile's first node, records written under a key the other
+  devices did not take stay readable only on the devices that hold it, and a document that conflicts with a
+  key a device holds is shown as a sync problem.
 - Storage is isolated per origin: serve the app from an origin no other app uses.
 - No time-delayed emergency access yet.
 - No independent audit by a third party, and no fuzzing beyond the tests in `tests/`.

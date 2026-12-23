@@ -6,9 +6,10 @@ import { join } from 'node:path';
 import { argon2idInline } from '../web/src/lib/kdf.mjs';
 import { hex, utf8, fromUtf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
 import { aesKey, seal, sign, pad, boxFor, unbox, generateKem } from '../web/src/lib/crypto.mjs';
-import { Vault } from '../web/src/core/vault.mjs';
+import { Vault, MembershipError } from '../web/src/core/vault.mjs';
 import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount, mergeKeyrings, adoptKeyring } from '../web/src/core/account.mjs';
-import { newMembership, signMembership, checkMembership, newEpochKey, memberOf, validKem, kemText, hasV1Grants } from '../web/src/core/membership.mjs';
+import { newMembership, signMembership, checkMembership, newEpochKey, memberOf, validKem, kemText, hasV1Grants, epochKeyCheck, keyCheckCurrent,
+  needsKeyUpgrade, grantFor } from '../web/src/core/membership.mjs';
 import { legacyBoxFor, legacyGrant, legacyProfile, makeV1Account } from './legacy-v1.mjs';
 import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
@@ -414,7 +415,7 @@ test('keyrings from before membership pinning take pins from a node, not from th
 
 const at = (ms) => `${ms.toString(36).padStart(9, '0')}.0000.zz`;
 
-test('a membership change no node accepted is not pinned, so a new device still opens the profile', async () => {
+test('a membership change no node accepted changes nothing, so a new device still opens the profile', async () => {
   const phone = await account('Dot');
   await phone.addNode(url);
   const space = await phone.createProfile({ kind: 'person', name: 'Dot' });
@@ -422,9 +423,8 @@ test('a membership change no node accepted is not pinned, so a new device still 
   await sync(phone);
   const real = phone.client.bind(phone);
   phone.client = (u) => ({ request: (m, p, o) => (m === 'PUT' && p === `/v1/spaces/${space.id}` ? Promise.reject(new NodeError(507, 'Storage quota reached on this node')) : real(u).request(m, p, o)) });
-  await phone.updateMembership(space, (doc) => doc); // version 2 never reaches the node
-  await phone.syncAll();
-  assert.match(phone.nodeStatus.get(url).error, /quota/, 'the refusal is a sync problem');
+  await assert.rejects(phone.updateMembership(space, (doc) => doc), /refused the change, so nothing changed \(Storage quota reached on this node\)/);
+  assert.equal(space.membership.version, 1, 'version 2 never reached the node, so it is not used here either');
   const kit = parseKit(kitLink('https://example.test/app/', phone.session.record, [url]));
   phone.lock(); // the phone is lost
   const laptop = await Vault.open({ memory: true });
@@ -948,7 +948,7 @@ test('a new profile key is used only once a node has taken it, so two devices re
     const c = real(u);
     return { request: (method, ...rest) => (method === 'PUT' ? Promise.reject(new Error('offline')) : c.request(method, ...rest)), info: () => c.info() };
   };
-  await assert.rejects(phone.removeMember(profile, helper.session.acct), /No sync node took the change, so nothing has changed/);
+  await assert.rejects(phone.removeMember(profile, helper.session.acct), /No answer from the sync node, so nothing changed here/);
   assert.deepEqual(state(phone, profile), before);
   assert.ok(memberOf(profile.membership, helper.session.acct));
   phone.client = real;
@@ -1016,4 +1016,340 @@ test('a member’s other ML-KEM key replaces the one in their entry, and a devic
   assert.equal(helper.session.kemKeys.length, 2, 'it merged the keyring from the node to open its grant');
   assert.equal(helper.space(profile.id).list('note')[0]?.data.title, 'under the new key');
   owner.lock(); helper.lock(); tablet.lock();
+});
+
+/** Hold back a device's own membership changes during sync (autoUpgrade and catch-up) until `release`. */
+function holdBack(vault, id) {
+  vault.catchUpGrants = async () => {};
+  vault.upgradeTried.set(id, Date.now() + 1e9);
+  return () => { delete vault.catchUpGrants; vault.upgradeTried.delete(id); };
+}
+
+test('a device that loses a race with the automatic key upgrade takes the winner’s document instead of forking, and no record becomes unreadable', async () => {
+  const phone = await account('Kai');
+  await phone.addNode(url);
+  const profile = await legacyProfile(phone, { kind: 'person', name: 'Kai' });
+  const releasePhone = holdBack(phone, profile.id);
+  await profile.put('allergy', { substance: 'Pollen' });
+  await sync(phone);
+  const laptop = await Vault.open({ memory: true });
+  await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url])), passphraseOf('Kai'));
+  const releaseLaptop = holdBack(laptop, profile.id);
+  const helper = await account('Lou');
+  await joinAsV1(phone, profile, helper); // Lou's entry has no ML-KEM key, though her app published one: catch-up is due
+  await sync(laptop);
+  const onLaptop = laptop.space(profile.id);
+  const stale = onLaptop.membership;
+  assert.equal(stale.sig, profile.membership.sig, 'both devices hold version N');
+
+  // The phone's automatic upgrade lands first: version N+1, a new epoch and key.
+  releasePhone();
+  await sync(phone);
+  const epoch = stale.epoch + 1;
+  assert.equal(profile.membership.epoch, epoch);
+  assert.ok(keyCheckCurrent(profile.membership));
+  await profile.put('note', { title: 'from the phone under the new key' });
+  await sync(phone);
+
+  // The laptop, still on N, catches up Lou's grant: the node refuses it (409), so the laptop changes nothing of its
+  // own and loads the phone's document instead of going on with a fork of N+1.
+  delete laptop.catchUpGrants;
+  await laptop.catchUpGrants(onLaptop);
+  assert.equal(onLaptop.membership.sig, profile.membership.sig, 'the node’s document, not a fork');
+  assert.equal(onLaptop.rawKeys[epoch], profile.rawKeys[epoch], 'and its key');
+  await onLaptop.put('note', { title: 'from the laptop' });
+
+  // Its own upgrade comes due later: there is nothing left to upgrade, so the phone's key stays.
+  releaseLaptop();
+  await sync(laptop); await sync(phone); await sync(helper); await sync(laptop);
+  const onHelper = helper.space(profile.id);
+  for (const [s, who] of [[profile, 'phone'], [onLaptop, 'laptop'], [onHelper, 'Lou']]) {
+    assert.equal(s.membership.epoch, epoch, who);
+    assert.equal(s.rawKeys[epoch], profile.rawKeys[epoch], `one key for the epoch on the ${who}`);
+    assert.deepEqual(s.list('note').map((r) => r.data.title).sort(), ['from the laptop', 'from the phone under the new key'], `every note reads on the ${who}`);
+    assert.equal(s.list('allergy')[0]?.data.substance, 'Pollen');
+  }
+  phone.lock(); laptop.lock(); helper.lock();
+});
+
+test('a document that changes the profile key without a new epoch is refused by clients and nodes; a device never replaces a key it uses', async () => {
+  const { owner, profile, helper } = await sharedProfile('Mae', 'Ned');
+  const { membership: doc } = profile;
+  assert.ok(keyCheckCurrent(doc), 'new profiles carry a fingerprint of their key');
+  assert.equal(doc.keyCheck, await epochKeyCheck(profile.id, doc.epoch, profile.rawKeys[doc.epoch]));
+  const next = (change) => signMembership(owner.session, { ...structuredClone(doc), version: doc.version + 1, ...change });
+  const otherKey = newEpochKey();
+
+  // Another key for the same epoch: refused.
+  const forked = await next({ keyCheck: await epochKeyCheck(profile.id, doc.epoch, otherKey) });
+  assert.equal(await checkMembership(forked, doc), 'profile key changed without a new epoch');
+  await assert.rejects(owner.client(url).request('PUT', `/v1/spaces/${profile.id}`, { session: owner.session, body: forked }), /profile key changed without a new epoch/);
+  assert.equal(await checkMembership(await next({ keyCheck: undefined }), doc), 'malformed', 'nor can the fingerprint be dropped');
+  // An app from before the fingerprint keeps the field through its own rotation: allowed, and it names no current key.
+  const oldApp = await next({ epoch: doc.epoch + 1 });
+  assert.equal(await checkMembership(oldApp, doc), null);
+  assert.equal(keyCheckCurrent(oldApp), false);
+  assert.equal(await checkMembership(await next({ keyCheck: `${doc.epoch + 1}.${doc.keyCheck.split('.')[1]}` }), doc), 'malformed', 'never for a later epoch');
+
+  // A device refuses a document whose grant brings another key for an epoch it uses, or whose fingerprint names another key.
+  const onHelper = helper.space(profile.id);
+  const keys = { ...onHelper.rawKeys };
+  const member = memberOf(doc, helper.session.acct);
+  const { keyCheck, ...noCheck } = structuredClone(doc);
+  const regranted = await signMembership(owner.session, { ...noCheck, version: doc.version + 1,
+    grants: { ...doc.grants, [member.acct]: await grantFor(profile.id, member, { ...keys, [doc.epoch]: otherKey }) } });
+  await assert.rejects(helper.applyMembership(onHelper, regranted), /different key for a profile key this device already uses/);
+  await assert.rejects(helper.applyMembership(onHelper, forked), /profile key other than the one this device uses/);
+  assert.deepEqual(onHelper.rawKeys, keys);
+  assert.equal(onHelper.membership.sig, doc.sig);
+  assert.equal(onHelper.list('allergy')[0]?.data.substance, 'Sulfa');
+  owner.lock(); helper.lock();
+});
+
+test('merging keyrings never replaces a profile key: this device’s stays in use and the other still opens records', async () => {
+  const a = { updatedAt: 1, spaces: { s: { keys: { 1: 'k1', 2: 'kA' }, version: 3, epoch: 2 } }, invites: {}, nodes: [] };
+  const b = { updatedAt: 2, spaces: { s: { keys: { 1: 'k1', 2: 'kB' }, version: 3, epoch: 2, otherKeys: { 1: ['k0'] } } }, invites: {}, nodes: [] };
+  assert.deepEqual(mergeKeyrings(a, b).spaces.s.keys, { 1: 'k1', 2: 'kA' }, 'the older keyring’s key when it is this device’s');
+  assert.deepEqual(mergeKeyrings(a, b).spaces.s.otherKeys, { 1: ['k0'], 2: ['kB'] });
+  assert.deepEqual(mergeKeyrings(b, a).spaces.s.keys, { 1: 'k1', 2: 'kB' });
+  assert.deepEqual(mergeKeyrings(b, a).spaces.s.otherKeys, { 1: ['k0'], 2: ['kA'] });
+  assert.equal(mergeKeyrings(a, structuredClone(a)).spaces.s.otherKeys, undefined);
+
+  const vault = await account('Oli');
+  const profile = await vault.createProfile({ kind: 'person', name: 'Oli' });
+  await profile.put('note', { title: 'sealed with the other key' });
+  const copy = new Space({ id: profile.id, db: vault.db, session: vault.session, clock: new Clock(), membership: profile.membership, keys: { 1: newEpochKey() } });
+  await copy.load();
+  assert.equal(copy.list('note').length, 0);
+  copy.setKeys(copy.rawKeys, { 1: [profile.rawKeys[1]] });
+  await copy.ingest(await vault.db.getOps(profile.id));
+  assert.equal(copy.list('note')[0]?.data.title, 'sealed with the other key');
+  vault.lock();
+});
+
+test('a membership change no node took leaves nothing changed, and says why', async () => {
+  const { owner, profile, helper } = await sharedProfile('Pam', 'Quy');
+  const before = { sig: profile.membership.sig, keys: { ...profile.rawKeys } };
+  const real = owner.client.bind(owner);
+  const failPut = (err) => { owner.client = (u) => { const c = real(u); return { request: (m, ...rest) => (m === 'PUT' ? Promise.reject(err) : c.request(m, ...rest)), info: () => c.info() }; }; };
+  const unchanged = () => { assert.equal(profile.membership.sig, before.sig); assert.deepEqual(profile.rawKeys, before.keys); };
+  failPut(new Error('offline'));
+  await assert.rejects(owner.changeRole(profile, helper.session.acct, 'viewer'), (err) => err instanceof MembershipError && err.reason === 'unreachable' && /No answer from the sync node/.test(err.message));
+  unchanged();
+  failPut(new NodeError(403, 'Not a member with that access'));
+  await assert.rejects(owner.removeMember(profile, helper.session.acct), /The sync node refused the change, so nothing changed \(Not a member with that access\)/);
+  unchanged();
+  owner.client = real;
+
+  // Another device changed it first: this one loads that change and changes nothing of its own.
+  const laptop = await Vault.open({ memory: true });
+  await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', owner.session.record, [url])), passphraseOf('Pam'));
+  await sync(laptop);
+  await laptop.changeRole(laptop.space(profile.id), helper.session.acct, 'viewer');
+  await assert.rejects(owner.removeMember(profile, helper.session.acct), /Someone changed who has access at the same moment/);
+  assert.equal(profile.membership.sig, laptop.space(profile.id).membership.sig, 'it has their change now');
+  assert.equal(memberOf(profile.membership, helper.session.acct).role, 'viewer');
+  owner.lock(); helper.lock(); laptop.lock();
+});
+
+test('catch-up replaces a member’s usable ML-KEM key at most once a day, and a grant retry saves nothing when the keyring on the node adds nothing', async () => {
+  const { owner, profile, helper } = await sharedProfile('Rex', 'Sam');
+  const acct = helper.session.acct;
+  const publishOther = async () => {
+    const { seed, pub } = await generateKem();
+    const kem = { seed: b64url(seed), pub: b64url(pub), at: 0, sig: b64url(await sign(helper.session.signer, kemText(acct, b64url(pub)))) };
+    adoptKeyring(helper.session, { ...helper.session.keyring, kems: [...helper.session.keyring.kems, kem] }); // older: the one published
+    await helper.persistKeyring();
+    await sync(helper);
+    owner.kemCache.clear();
+    return kem.pub;
+  };
+  const first = await publishOther();
+  await sync(owner);
+  assert.equal(memberOf(profile.membership, acct).kemPub, first, 'the first replacement goes ahead');
+  const version = profile.membership.version;
+  await publishOther();
+  await sync(owner);
+  assert.equal(memberOf(profile.membership, acct).kemPub, first, 'another one the same day waits');
+  assert.equal(profile.membership.version, version, 'and nothing was written');
+
+  // A grant this device cannot open: it merges the keyring on the node once, and saves nothing if that adds nothing.
+  const onHelper = helper.space(profile.id);
+  const stray = b64url((await generateKem()).pub);
+  const sealedElsewhere = await signMembership(owner.session, { ...structuredClone(profile.membership), version: profile.membership.version + 1,
+    grants: { ...profile.membership.grants, [acct]: await grantFor(profile.id, { ...memberOf(profile.membership, acct), kemPub: stray }, profile.rawKeys) } });
+  const header = helper.session.record.header.version;
+  let fetched = 0;
+  const real = helper.client.bind(helper);
+  helper.client = (u) => { const c = real(u); return { request: (m, p, o) => { if (p.endsWith('/header')) fetched++; return c.request(m, p, o); }, info: () => c.info() }; };
+  for (let i = 0; i < 2; i++) await assert.rejects(helper.openMyGrant(sealedElsewhere));
+  assert.equal(fetched, 1, 'once, not at every sync');
+  assert.equal(helper.session.record.header.version, header, 'the keyring was not saved again');
+  helper.client = real;
+  assert.equal(onHelper.membership.version, version, 'the document it could not open was not taken');
+  owner.lock(); helper.lock();
+});
+
+test('every way in gets the ML-KEM key back: a backup whose keyring lost it, and invites fail clearly without one', async () => {
+  const phone = await account('Tia');
+  const acct = phone.session.acct;
+  await phone.addNode(url);
+  await sync(phone);
+  const published = phone.session.kemPub;
+  const { kems, ...dropped } = phone.session.keyring;
+  phone.session.keyring = dropped;
+  await phone.persistKeyring();
+  const backup = await phone.exportBackup();
+  const { secretKey } = phone.session.record;
+  phone.lock();
+  const restored = await Vault.open({ memory: true });
+  const session = await restored.restoreBackup(backup, secretKey, passphraseOf('Tia'));
+  assert.equal(session.kemPub, published, 'from the node’s copy of the keyring');
+  assert.equal((await restored.db.getAccount(acct)).kemPub, published);
+  const profile = await restored.createProfile({ kind: 'person', name: 'Tia' });
+  await sync(restored);
+  restored.session.kemPub = undefined; // as a session from before this fix would have been
+  await assert.rejects(restored.createInvite(profile, { role: 'viewer', label: 'Ugo' }), /This device has no ML-KEM key yet/);
+  restored.lock();
+});
+
+test('an invite reply whose ML-KEM key fails the check is kept as a reply without a key', async () => {
+  const owner = await account('Val');
+  await owner.addNode(url);
+  const profile = await owner.createProfile({ kind: 'person', name: 'Val' });
+  await sync(owner);
+  const { code } = await owner.createInvite(profile, { role: 'viewer', label: 'Wes' });
+  const p = Vault.parseInvite(code);
+  const wes = await account('Wes');
+  const stranger = await account('Xan');
+  const me = { acct: wes.session.acct, signPub: wes.session.signPub, boxPub: wes.session.boxPub, name: 'Wes', kemPub: stranger.session.kemPub, kemSig: stranger.session.kemSig };
+  const message = { type: 'invite-accept', invite: p.i, space: p.s, ...me, mac: b64url(await wes.inviteMac(p, me)) };
+  await wes.client(url).request('POST', `/v1/accounts/${p.o}/inbox`, { body: await legacyBoxFor(p.ob, JSON.stringify(message), `inbox|${p.o}`) });
+  await sync(owner);
+  const [request] = owner.requests();
+  assert.equal(request?.acct, wes.session.acct, 'not dropped');
+  assert.equal(request.kemPub, undefined, 'without the key someone else signed');
+  owner.lock(); wes.lock(); stranger.lock();
+});
+
+test('an old profile that lost its only v1 grant still needs the key upgrade; a device zeroes ML-KEM seeds it no longer holds', async () => {
+  const members = [{ acct: 'a', role: 'owner' }, { acct: 'b', role: 'viewer' }];
+  assert.equal(needsKeyUpgrade({ members, grants: {} }), true, 'more than one member, no grants left, no marker');
+  assert.equal(needsKeyUpgrade({ members: members.slice(0, 1), grants: {} }), false);
+  assert.equal(needsKeyUpgrade({ members, grants: {}, grantsV: 2 }), false);
+
+  const vault = await account('Yan');
+  const { session } = vault;
+  const held = session.kemKeys[0];
+  const { seed, pub } = await generateKem();
+  const other = { seed: b64url(seed), pub: b64url(pub), at: Date.now(), sig: 'x' };
+  adoptKeyring(session, { ...session.keyring, kems: [...session.keyring.kems, other] });
+  assert.equal(session.kemKeys.find((k) => k.pub === held.pub).seed, held.seed, 'the same bytes, not a copy');
+  const added = session.kemKeys.find((k) => k.pub === other.pub);
+  adoptKeyring(session, { ...session.keyring, kems: session.keyring.kems.filter((k) => k.pub !== other.pub) });
+  assert.ok(added.seed.every((b) => b === 0), 'the dropped seed is zeroed');
+  vault.lock();
+  assert.ok(held.seed.every((b) => b === 0), 'and lock zeroes the rest');
+});
+
+test('a v1 grant an old app wrote through a node from before 0.3.0 after the upgrade: the owner’s device takes that change and replaces the key at once', async () => {
+  const { owner, profile, helper } = await sharedProfile('Zed', 'Ama');
+  const late = await account('Bea');
+  await makeV1Account(late);
+  const entry = { acct: late.session.acct, role: 'viewer', signPub: late.session.signPub, boxPub: late.session.boxPub, since: Date.now(), writeUntil: 0 };
+  const withV1 = structuredClone(profile.membership);
+  withV1.members.push(entry);
+  withV1.grants[entry.acct] = await legacyGrant(profile.id, entry, profile.rawKeys);
+  const exposed = await signMembership(owner.session, { ...withV1, version: profile.membership.version + 1 });
+  const epoch = profile.membership.epoch;
+  // This node refuses it, so each device is shown it once, as an old node would serve it.
+  const serveOnce = (vault) => {
+    const real = vault.client.bind(vault);
+    let served = false;
+    vault.client = (u) => { const c = real(u); return { request: (m, p, o) => (m === 'GET' && p === `/v1/spaces/${profile.id}` && !served ? (served = true, Promise.resolve({ membership: exposed })) : c.request(m, p, o)), info: () => c.info() }; };
+    return () => { vault.client = real; };
+  };
+  const restoreHelper = serveOnce(helper);
+  await helper.syncAll();
+  assert.match(helper.nodeStatus.get(url).error, /does not verify/, 'a helper refuses it');
+  restoreHelper();
+
+  const restoreOwner = serveOnce(owner);
+  await sync(owner);
+  restoreOwner();
+  assert.equal(profile.membership.version, exposed.version + 1, 'the key replaced on top of that change');
+  assert.equal(profile.membership.epoch, epoch + 1);
+  assert.ok(memberOf(profile.membership, late.session.acct), 'the change itself is kept');
+  assert.equal(hasV1Grants(profile.membership), false);
+  assert.equal(profile.membership.grants[late.session.acct], undefined, 'no grant until their app has an ML-KEM key');
+  await profile.put('note', { title: 'under a key never in a v1 grant' });
+  await sync(owner); await sync(helper);
+  assert.equal(helper.space(profile.id).list('note')[0]?.data.title, 'under a key never in a v1 grant');
+  owner.lock(); helper.lock(); late.lock();
+});
+
+test('a document of the same version that no node took gives way to the one on the profile’s first node, and what this device wrote stays readable here', async () => {
+  const { owner: phone, profile, helper } = await sharedProfile('Cal', 'Dov');
+  clearTimeout(phone.syncSoon);
+  const laptop = await Vault.open({ memory: true });
+  await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url])), passphraseOf('Cal'));
+  await sync(laptop);
+  const onLaptop = laptop.space(profile.id);
+  await laptop.changeRole(onLaptop, helper.session.acct, 'viewer'); // the node takes the laptop's version N+1
+
+  // The phone, on an app from before changes waited for a node, replaced the key in its own N+1 and wrote under it.
+  const epoch = profile.membership.epoch + 1;
+  const forkKey = newEpochKey();
+  const fork = await phone.prepareMembership(profile, async (doc) => ({ ...doc, epoch, keyCheck: await epochKeyCheck(doc.space, epoch, forkKey) }));
+  assert.equal(fork.version, onLaptop.membership.version);
+  const entry = phone.keyring.spaces[profile.id];
+  entry.keys = { ...entry.keys, [epoch]: forkKey };
+  profile.setKeys(entry.keys);
+  profile.membership = fork;
+  await phone.db.setMeta(`membership:${profile.id}`, fork);
+  await profile.put('note', { title: 'written under the forked key' });
+
+  await sync(phone);
+  assert.equal(profile.membership.sig, onLaptop.membership.sig, 'the node’s document');
+  assert.equal(memberOf(profile.membership, helper.session.acct).role, 'viewer');
+  assert.equal(profile.rawKeys[epoch], undefined, 'the forked key is no longer used for writing');
+  await profile.put('note', { title: 'after' });
+  await sync(phone); await sync(helper);
+  assert.ok(helper.space(profile.id).list('note').some((r) => r.data.title === 'after'));
+  const acct = phone.session.acct;
+  phone.lock();
+  await phone.unlock(acct, passphraseOf('Cal')); // read again from storage, with the keys the keyring kept
+  assert.deepEqual(phone.space(profile.id).list('note').map((r) => r.data.title).sort(), ['after', 'written under the forked key'], 'and still opens what it sealed with the forked key');
+  phone.lock(); laptop.lock(); helper.lock();
+});
+
+test('signing in with the Emergency Kit notices a keyring that lost its ML-KEM key, and gets it from another node', async () => {
+  const dir2 = await mkdtemp(join(tmpdir(), 'eh-node-'));
+  const server2 = createServer({ dataDir: dir2 });
+  await new Promise((r) => server2.listen(0, '127.0.0.1', r));
+  const url2 = `http://127.0.0.1:${server2.address().port}`;
+  try {
+    const phone = await account('Eve');
+    await phone.addNode(url);
+    await phone.addNode(url2);
+    await sync(phone); // both nodes hold the keyring with its ML-KEM key
+    const published = phone.session.kemPub;
+    const { kems, ...dropped } = phone.session.keyring;
+    phone.session.keyring = dropped;
+    await phone.persistKeyring();
+    const real = phone.client.bind(phone);
+    phone.client = (u) => (u === url2 ? { request: () => Promise.reject(new Error('offline')), info: () => Promise.reject(new Error('offline')) } : real(u));
+    await phone.syncAll(); // only the first node gets the keyring without it
+    phone.client = real;
+    const kit = parseKit(kitLink('https://example.test/app/', phone.session.record, [url]));
+    phone.lock();
+    const laptop = await Vault.open({ memory: true });
+    const session = await laptop.signInWithKit(kit, passphraseOf('Eve'));
+    assert.equal(session.kemPub, published, 'the published key, from the other node’s copy, not a new one');
+    laptop.lock();
+  } finally {
+    server2.closeAllConnections();
+    server2.close();
+    await rm(dir2, { recursive: true, force: true });
+  }
 });

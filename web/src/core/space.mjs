@@ -53,9 +53,9 @@ export class Space {
    * @param {object} o.membership current membership document
    * @param {Record<string,string>} o.keys epoch -> raw key (base64url)
    */
-  constructor({ id, db, session, clock, membership, keys }) {
+  constructor({ id, db, session, clock, membership, keys, otherKeys }) {
     Object.assign(this, { id, db, session, clock, membership });
-    this.setKeys(keys);
+    this.setKeys(keys, otherKeys);
     this.records = new Map();
     this.seen = new Set();
     this.rejected = 0;
@@ -63,7 +63,8 @@ export class Space {
     this.listeners = new Set();
   }
 
-  setKeys(keys) { this.rawKeys = { ...keys }; this.keys = new Map(); }
+  /** `otherKeys`: { epoch: [key] }, keys kept when two devices made different ones for an epoch; read only. */
+  setKeys(keys, otherKeys = this.otherKeys) { this.rawKeys = { ...keys }; this.otherKeys = { ...otherKeys }; this.keys = new Map(); }
 
   async key(epoch) {
     if (!this.keys.has(epoch)) {
@@ -105,9 +106,15 @@ export class Space {
     if (!wellFormed(env)) return null;
     try {
       const author = this.writer(env.author);
-      const key = await this.key(env.epoch);
-      if (!author || !key || !await verify(author.pub, env.sig, opSigned(env))) return null;
-      const op = JSON.parse(fromUtf8(unpad(await open(key, fromB64url(env.c), opAad(env)))));
+      // The epoch's key, then any other kept for it (two devices that each made one; see setKeys).
+      const keys = [await this.key(env.epoch), ...(Object.hasOwn(this.otherKeys, env.epoch) ? this.otherKeys[env.epoch] : [])].filter(Boolean);
+      if (!author || !keys.length || !await verify(author.pub, env.sig, opSigned(env))) return null;
+      let plain;
+      for (const k of keys) {
+        try { plain = await open(typeof k === 'string' ? await aesKey(fromB64url(k)) : k, fromB64url(env.c), opAad(env)); break; } catch { /* the next key */ }
+      }
+      if (!plain) return null;
+      const op = JSON.parse(fromUtf8(unpad(plain)));
       if (!validOp(op) || hlcTime(op.hlc) > Math.min(author.until, Date.now() + MAX_AHEAD_MS)) return null;
       if (op.del) return op;
       const { data } = readRecord(op.kind, op.data); // fields as the views use them (see health/model.mjs)

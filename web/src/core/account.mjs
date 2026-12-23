@@ -53,7 +53,10 @@ const kemOrder = (a, b) => a.at - b.at || (a.pub < b.pub ? -1 : a.pub > b.pub ? 
 export function adoptKeyring(session, keyring) {
   session.keyring = keyring;
   const kems = [...(keyring.kems || [])].sort(kemOrder);
-  session.kemKeys = kems.map((k) => ({ seed: fromB64url(k.seed), pub: k.pub }));
+  // The seeds as bytes: kept for keys still in the keyring, zeroed for any no longer in it.
+  const held = new Map((session.kemKeys || []).map((k) => [k.pub, k.seed]));
+  session.kemKeys = kems.map((k) => ({ seed: held.get(k.pub) ?? fromB64url(k.seed), pub: k.pub }));
+  for (const [pub, seed] of held) if (!kems.some((k) => k.pub === pub)) seed.fill(0);
   session.kemPub = kems[0]?.pub;
   session.kemSig = kems[0]?.sig;
   if (session.kemPub) Object.assign(session.record, { kemPub: session.kemPub, kemSig: session.kemSig });
@@ -143,7 +146,12 @@ export async function changePassphrase(session, passphrase) {
   return saveKeyring(session);
 }
 
-/** Union of two keyrings, used when two devices changed the account at the same time. */
+/**
+ * Union of two keyrings, used when two devices changed the account at the same time. `a` is this device's: a
+ * profile key is never replaced, so where the two hold different keys for one epoch (two devices that each made
+ * one), `a`'s stays the one used (it matches the membership document this device checked) and the other is kept
+ * in `otherKeys` for reading records sealed with it.
+ */
 export function mergeKeyrings(a, b) {
   const newer = a.updatedAt >= b.updatedAt ? a : b;
   const other = newer === a ? b : a; // (comparing the clone to `a` was never true, so a newer local keyring merged with itself)
@@ -151,7 +159,16 @@ export function mergeKeyrings(a, b) {
   for (const [id, entry] of Object.entries(other.spaces || {})) {
     const mine = out.spaces[id];
     if (!mine) { out.spaces[id] = structuredClone(entry); continue; }
-    mine.keys = { ...entry.keys, ...mine.keys };
+    const ours = a.spaces[id], theirs = b.spaces[id];
+    const keys = { ...theirs.keys, ...ours.keys };
+    const others = {};
+    const keep = (epoch, key) => { if (key !== keys[epoch]) others[epoch] = [...new Set([...(others[epoch] || []), key])]; };
+    for (const e of [ours, theirs]) {
+      for (const [epoch, list] of Object.entries(e.otherKeys || {})) for (const key of list) keep(epoch, key);
+      for (const [epoch, key] of Object.entries(e.keys || {})) keep(epoch, key);
+    }
+    mine.keys = keys;
+    if (Object.keys(others).length) mine.otherKeys = others; else delete mine.otherKeys;
     for (const k of ['version', 'epoch']) if (entry[k] > (mine[k] || 0)) mine[k] = entry[k]; // membership pins only move forward
     if (entry.removed && !mine.removed && (entry.removedAt || 0) > (mine.addedAt || 0)) mine.removed = entry.removed;
   }

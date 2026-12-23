@@ -72,7 +72,8 @@ function syncSection(vault) {
       h('span.row-main', h('strong', nodeLabel(n)), h('span.muted', !st ? 'Not synced yet' : st.ok ? `Synced ${new Date(st.at).toLocaleTimeString()}` : `Problem: ${st.error}`)),
       removable ? button('Remove', async () => {
         if (!await confirmDialog(`Stop syncing with ${nodeLabel(n)}?`, 'Your profiles stop syncing to it. The encrypted copy already there stays until its operator deletes it.', { ok: 'Remove', danger: true })) return;
-        await vault.removeNode(n); toast('Removed'); render();
+        try { await vault.removeNode(n); toast('Removed'); } catch (err) { toast(err.message, 'error'); }
+        render();
       }, { small: true, kind: 'ghost' }) : null);
   };
   return h('div.stack',
@@ -84,7 +85,7 @@ function syncSection(vault) {
         const btn = e.currentTarget; btn.disabled = true;
         try { const info = await vault.addNode(url.value); toast(`Connected to ${info.name}`); appState.hold = false; render(); } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
       }, { kind: 'primary', iconName: 'plus' })),
-      !nodes.includes(BROWSER_NODE) ? h('p.hint', 'Sharing this computer with family? ', h('a', { href: '#', onClick: async (e) => { e.preventDefault(); await vault.addNode(BROWSER_NODE); toast('Added'); render(); } }, 'Relay between vaults in this browser'), ' lets each person keep their own vault here and give each other access, with no server.') : null,
+      !nodes.includes(BROWSER_NODE) ? h('p.hint', 'Sharing this computer with family? ', h('a', { href: '#', onClick: async (e) => { e.preventDefault(); try { await vault.addNode(BROWSER_NODE); toast('Added'); } catch (err) { toast(err.message, 'error'); } render(); } }, 'Relay between vaults in this browser'), ' lets each person keep their own vault here and give each other access, with no server.') : null,
       button('Sync now', async () => { await vault.syncAll(); toast('Synced'); render(); }, { iconName: 'sync' })),
     h('section.panel', h('h2', 'Run your own node'),
       h('p', 'A node is one small program with no dependencies. On any computer with Node.js 22 or Docker:'),
