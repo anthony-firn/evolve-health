@@ -10,7 +10,8 @@ bytes, big-endian, followed by `x`. ML-KEM-1024 is FIPS 203 (libcrux-ml-kem, com
 
 ```
 signPub, boxPub   Ed25519 / X25519 public keys (raw, 32 bytes each)
-kemPub, kemSig    ML-KEM-1024 encapsulation key (1,568 bytes) and Ed25519(account, "EHkem1|" + acct + "|" + kemPub)
+kemPub, kemSig    ML-KEM-1024 encapsulation key (1,568 bytes, passing the FIPS 203 encapsulation key check)
+                  and Ed25519(account, "EHkem1|" + acct + "|" + kemPub)
 acct              base64url(SHA-256(signPub)[0..16])
 kdf               { alg: "argon2id", m: 65536, t: 3, p: 1, salt }
 secretKey         16 random bytes, shown as EH1-XXXXX-… (Crockford base32); never sent to a node
@@ -27,7 +28,13 @@ seed `d ‖ z` (the key pair is ML-KEM.KeyGen_internal(d, z)), with the public k
 time it was made. A `v: 1` keyring gains one key pair the first time it is unlocked, and is sealed again
 as `v: 2` under the next header version; nothing else in it changes. Merging keeps every key pair (union
 by `pub`), so boxes sealed to any of them still open; the oldest (`at`, then `pub`) is the one published,
-so two devices that each added one settle on the same key.
+so two devices that each added one settle on the same key. A keyring without `kems` whose account record
+carries a `kemPub` lost its keys (an app version that dropped them while merging): the device merges the
+keyring a node holds first, and makes a new key pair only if that has none either. ML-KEM keys cannot be
+rotated or revoked yet: `kemSig` has no expiry, and the oldest key stays the published one.
+The FIPS 203 encapsulation key check is: 1,568 bytes, and each 12-bit coefficient encoded in the first
+1,536 bytes is below q = 3329 (ByteEncode12(ByteDecode12(ek)) = ek). Clients run it on every `kemPub` they
+read (entries, invite replies, keys published on nodes) and nodes on every `kemPub` they store.
 For each profile it also pins `owner` and the highest membership `version` and `epoch` a node has held:
 raised only for a document fetched from a node or accepted by one, never for a change no node has
 accepted, so a new device can always open what the nodes hold. A document from a node for another
@@ -57,6 +64,7 @@ Operations dated more than 10 minutes ahead of the reader's clock are held back 
 
 ```
 { v: 1, space, kind, owner, version, epoch, nodes,
+  grantsV?: 2,
   members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, kemPub?, kemSig?, since, writeUntil? }],
   former:  [{ acct, signPub, removed, writeUntil? }],
   grants:  { acct: box(member, { space, keys: { epoch: key } }, "grant|space|acct") },
@@ -67,8 +75,11 @@ Operations dated more than 10 minutes ahead of the reader's clock are held back 
 
 Accepted after a previous version when: same space and owner, higher version, epoch not lower, signer is
 the owner or a certified manager of the previous version, managers did not change managers or
-certificates, every member's id matches its key, and a member's `kemPub`, when listed, comes with a
-`kemSig` that verifies under that member's `signPub`. A first-seen document must be signed by the owner
+certificates, every member's id matches its key, a member's `kemPub`, when listed, passes the FIPS 203
+check and comes with a `kemSig` that verifies under that member's `signPub`, and `grantsV` is absent or
+2. With `grantsV: 2` every grant must be v2, and once a version has it every later one must too, so an
+app from before hybrid wrapping (which keeps fields it does not know) gets its change refused with a
+message to update the app. A first-seen document must be signed by the owner
 or by a manager holding an owner certificate (version 1 always by the owner).
 
 Clients accept an operation from a helper or above at any time, and from a viewer or former member only
@@ -105,19 +116,29 @@ v1 (read only, X25519 alone, written before hybrid wrapping): ephemeral X25519 �
 HKDF-SHA-256(salt = epk ‖ pub, info = "evolve-health/v1/box|" + ctx) → AES-GCM(m, aad = ctx); sent as
 `{ e: epk, c }` with no `v` and no `k`.
 
-**Who gets a grant.** Grants are written only in v2, so a member needs a `kemPub`: from their entry, from
-their request, or from `GET /v1/accounts/:acct/public` on the profile's nodes, accepted only with a valid
-`kemSig` under the `signPub` in their entry, and then recorded in the entry. A member without one yet
-(an app from before ML-KEM) is added or kept without a grant and keeps the profile keys they already
-hold; the owner's or a manager's device checks the nodes again (at most every 10 minutes per member) and,
-once it finds a signed key, adds it to the entry with a v2 grant of every key it holds.
+**Who gets a grant.** Grants are written only in v2, so a member needs a usable `kemPub`: from their entry,
+from their request, or from `GET /v1/accounts/:acct/public` on the profile's nodes, accepted only when it
+passes the FIPS 203 check and its `kemSig` verifies under the `signPub` in their entry, and then recorded in
+the entry. A member without one (an app from before ML-KEM, or one whose published key fails the check) is
+added or kept without a grant and keeps the profile keys they already hold; the owner's or a manager's
+device asks the nodes again (it keeps each answer 5 minutes) and, once it finds a usable signed key, puts it
+in the entry with a v2 grant of every key it holds. The same happens when a member's published key differs
+from the one in their entry (their app lost its key and made another).
 
-**Key rotation** (removing someone, or the owner or a manager choosing "Update protection") adds an epoch
-with a new random key and replaces `grants` with v2 grants of all keys for every member except the person
-rotating, so no v1 grant is left in the document nodes store. The explicit update waits until every
-member has a `kemPub`; a removal does not wait, and members without one are caught up as above. Records
+**Key rotation** (removing someone, or the key upgrade below) adds an epoch with a new random key and
+replaces `grants` with v2 grants of all keys for every member with a usable `kemPub`, the person rotating
+included, and sets `grantsV: 2`, so no v1 grant is left in the document nodes store. The device uses the new
+key only once a node has accepted the document (for a profile with nodes): if none does, nothing changes on
+the device, and when two devices rotate at once the node takes one and the other loads it at its next sync
+(its own grant in the document gives it the key even if the device lost track of its own change). Records
 are not re-encrypted: earlier epochs' keys travel inside the new grants, and records written from then on
 use the new key.
+
+**Key upgrade.** A shared profile without `grantsV` (its key may have been in a v1 grant) is rotated by the
+owner's or a manager's device during sync as soon as every member has a usable `kemPub` (tried at most every
+5 minutes). The Access page names who it waits for and offers "Update anyway", after which those people get no
+grant until their app publishes a usable key, and are then caught up as above. Profiles created since carry
+`grantsV: 2` from version 1.
 
 ## Invites
 
@@ -170,11 +191,11 @@ node, so another node holding the same account would accept it within that time.
 | Method and path | Who | |
 |---|---|---|
 | `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, name, registration, features, limits }`; `features` lists `share-pin` from 0.2.0, and clients publish a share with a PIN only to nodes that list it; `hybrid-box` from 0.3.0, and clients send invite replies only through nodes that list it |
-| `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, kemPub?, kemSig?, authHash, kdf, header }` (keys and authHash 43 characters, `kemPub` 2,091 and `kemSig` 86, given together and checked by shape only; kdf Argon2id parameters); header version must increase; a request without `kemPub` keeps the stored one |
+| `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, kemPub?, kemSig?, authHash, kdf, header }` (keys and authHash 43 characters; `kemPub` 2,091 characters passing the FIPS 203 check and `kemSig` 86, given together as text, the signature not checked by the node; kdf Argon2id parameters); header version must increase; a request without `kemPub` keeps the stored one |
 | `GET /v1/accounts/:acct/public` | anyone | public keys: `signPub`, `boxPub`, and `kemPub` with `kemSig` once the account has published them |
 | `GET /v1/accounts/:acct/header` | `Bearer nodeAuth` or the account | sealed keyring, for signing in on a new device |
 | `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares; refused (409) while it owns profiles on the node |
-| `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (or v1 `{ e, c }`), at most 16 KiB, 200 waiting |
+| `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (`e` 43 characters, `k` 2,091) or v1 `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
 | `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership |
 | `GET /v1/spaces/:space` | members and former members | membership and sequence number (former members, so their devices can verify a removal) |

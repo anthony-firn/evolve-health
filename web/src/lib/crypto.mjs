@@ -151,9 +151,9 @@ function lp(bytes) {
  * The v2 wrapping key: HKDF-SHA-256 over both shared secrets, with `info` = the label and a SHA-256 of
  * the context, both ciphertexts and both recipient public keys (hashed: HKDF implementations limit
  * `info` to 1,024 bytes). Changing, removing or swapping either half changes the key, so the AES-GCM
- * tag no longer verifies.
+ * tag no longer verifies. Exported for the tests only.
  */
-async function hybridKey(ssM, ssX, ctM, epk, pkM, pkX, context) {
+export async function hybridKey(ssM, ssX, ctM, epk, pkM, pkX, context) {
   if (ssX.every((b) => b === 0)) throw new DecryptError(); // a low-order X25519 point
   const ikm = concat(ssM, ssX);
   ssM.fill(0); ssX.fill(0);

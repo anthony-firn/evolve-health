@@ -23,6 +23,21 @@ async function withInstance(fn) {
   }
 }
 
+/**
+ * The FIPS 203 encapsulation key check (section 7.2), without the WebAssembly: 1,568 bytes, and each of the
+ * 1,024 12-bit coefficients encoded in its first 1,536 bytes is below q = 3329 (the modulus check:
+ * ByteEncode12(ByteDecode12(ek)) = ek). The encapsulation below runs the same check in libcrux; this one lets
+ * a key be refused where it arrives (a node, a member's published key) instead of when a grant is sealed to it.
+ */
+export function mlkemPublicKeyOk(publicKey) {
+  if (!(publicKey instanceof Uint8Array) || publicKey.length !== MLKEM.publicKey) return false;
+  for (let i = 0; i < 1536; i += 3) {
+    const [a, b, c] = [publicKey[i], publicKey[i + 1], publicKey[i + 2]];
+    if ((a | ((b & 0x0f) << 8)) >= 3329 || ((b >> 4) | (c << 4)) >= 3329) return false;
+  }
+  return true;
+}
+
 const check = (code, what) => {
   if (code === -2) throw new Error(`Invalid ML-KEM-1024 ${what}`);
   if (code !== 0) throw new Error(`ML-KEM-1024 failed (${code})`);

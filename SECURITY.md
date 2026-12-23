@@ -62,16 +62,19 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 | Identity | Ed25519 signing key and X25519 key per account (Web Crypto), and an ML-KEM-1024 key (FIPS 203, libcrux-ml-kem compiled to WebAssembly) whose public key the account signs; account id = first 128 bits of SHA-256(Ed25519 public key) |
 | Profile data | Random 256-bit key per profile epoch; operations padded to buckets from 256 B to 64 KiB, AES-256-GCM, Ed25519-signed |
 | Files | Random 256-bit key per file, 256 KiB chunks, AES-256-GCM, addressed by SHA-256 of ciphertext |
-| Key sharing | Hybrid: ephemeral X25519 and ML-KEM-1024 encapsulation to each member's two keys; HKDF-SHA-256 over both shared secrets, bound to both ciphertexts, both public keys and the context; AES-256-GCM (exact construction in docs/protocol.md). Grants from before (X25519 alone) are still read and are removed from the document at the next key rotation |
+| Key sharing | Hybrid: ephemeral X25519 and ML-KEM-1024 encapsulation to each member's two keys; HKDF-SHA-256 over both shared secrets, bound to both ciphertexts, both public keys and the context; AES-256-GCM (exact construction in docs/protocol.md). Grants from before (X25519 alone) are still read until the profile's key upgrade, which replaces the profile key and removes them from the document |
 | Invites | 128-bit invite secret; acceptance is HMAC'd and sealed to the inviter; 12-digit safety code from both parties' keys |
 | Shares | Random 128-bit secret, plus Argon2id(PIN) (m = 19 MiB, t = 2), into HKDF-SHA-256, then AES-256-GCM over deflated, padded JSON; salt from HKDF(secret). Hosted shares with a PIN: a separate HKDF proof of the PIN, of which the node stores only the SHA-256 |
 | Requests to nodes | Ed25519 over method, path, timestamp and SHA-256 of the body |
 
-Signing and X25519 operations use non-extractable Web Crypto key handles; ML-KEM runs in a fresh WebAssembly
-instance per operation whose buffers are zeroed afterwards, from the seed held in the keyring. While a vault is unlocked, the
-decrypted keyring (which includes those private keys and the profile keys) is also held in page memory,
-because it must be re-sealed when it changes and profile keys must be re-wrapped for new members. Locking
-drops it.
+Signing and X25519 operations use non-extractable Web Crypto key handles. ML-KEM runs in a fresh WebAssembly
+instance per operation: the buffers it is given through `eh_alloc` (seed, private key, ciphertext, shared
+secret) are zeroed by `eh_free` before the instance is dropped, but the rest of its memory, such as the stack
+of the key derivation, is left to garbage collection. The ML-KEM seeds stay in page memory while the vault is
+unlocked: as text in the decrypted keyring, and as one byte array per key, which locking zeroes. While a vault
+is unlocked, the decrypted keyring (which includes those private keys and the profile keys) is held in page
+memory, because it must be re-sealed when it changes and profile keys must be re-wrapped for new members.
+Locking drops it; text copies are released, not zeroed.
 
 ## Known gaps
 
@@ -120,13 +123,28 @@ drops it.
   own signature, but that signature is Ed25519.
 - Post-quantum protection covers key wrapping only. Signatures (membership, operations, requests, a
   member's signature on their ML-KEM key) are Ed25519, which a quantum computer could forge; that needs an
-  active attacker at that time, not stored copies. Grants written before hybrid wrapping, and anything a
-  node or an eavesdropper copied while they existed, stay readable to whoever later breaks X25519: key
-  rotation removes them from the document but cannot recall copies, and records are not re-encrypted, so
-  records written before the rotation remain readable with keys from such copies. The Secret Key and
-  share secrets are 128 bits.
-- A member whose app has no ML-KEM key yet gets no grant when the key is rotated, and cannot read records
-  written after it until their app publishes one and an owner's or manager's device adds their grant.
+  active attacker at that time, not stored copies. The Secret Key and share secrets are 128 bits.
+- What stays exposed to someone who keeps copies today and breaks X25519 later (harvest now, decrypt later),
+  for profiles shared before hybrid wrapping:
+  - Until the profile's key upgrade, the grants in its membership document wrap the profile keys to X25519
+    alone, and records and files written meanwhile use a key that is in them. The upgrade happens by itself
+    on the owner's or a manager's device at its next sync once every member's app has an ML-KEM key; one
+    member who does not update holds it up until the owner or a manager chooses "Update anyway" on the
+    Access page (which names who it waits for).
+  - After the upgrade, records and files written from then on use a key that was only ever wrapped in
+    hybrid grants. Those written before it are not re-encrypted, and nodes keep them: they stay readable
+    with keys from copies of the old grants (a node's own storage or backups, or anyone who copied them),
+    which the upgrade removes from the document but cannot recall.
+  Profiles created since, and profiles never shared, have no such grants.
+- ML-KEM keys cannot be rotated or revoked yet: a member's signature on their key never expires, and the
+  oldest key in their keyring stays the one published. Someone with a member's ML-KEM seed (and X25519 key)
+  can open grants sealed to that member until their account is replaced.
+- A member whose app has no usable ML-KEM key (none yet, or a published one that fails the FIPS 203 check)
+  gets no grant when the key is rotated, and cannot read records written after it until their app
+  publishes one and an owner's or manager's device adds their grant.
+- A key rotation takes effect once one node accepts it. A profile on several nodes can still fork when two
+  devices rotate at the same moment and each is accepted by a different node: records written under the
+  key the other devices did not take stay unreadable to them.
 - Storage is isolated per origin: serve the app from an origin no other app uses.
 - No time-delayed emergency access yet.
 - No independent audit by a third party, and no fuzzing beyond the tests in `tests/`.

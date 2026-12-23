@@ -6,13 +6,14 @@
 // receives a passphrase, a Secret Key or a profile key. Anyone can run one; people can use several.
 import { b64url, fromB64url, fromUtf8, utf8, randomId } from '../lib/bytes.mjs';
 import { sha256, verify, accountIdFor } from '../lib/crypto.mjs';
-import { checkMembership, ROLES } from './../core/membership.mjs';
+import { checkMembership, kemPubOk, ROLES } from './../core/membership.mjs';
 
 export const NODE_VERSION = '0.3.0';
 const ID = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY = /^[A-Za-z0-9_-]{43}$/; // 32 bytes, base64url
-const KEM_PUB = /^[A-Za-z0-9_-]{2091}$/; // ML-KEM-1024 public key or ciphertext: 1,568 bytes
+const KEM_PUB = /^[A-Za-z0-9_-]{2091}$/; // ML-KEM-1024 ciphertext: 1,568 bytes
 const SIG = /^[A-Za-z0-9_-]{86}$/; // Ed25519 signature: 64 bytes
+const EPK = /^[A-Za-z0-9_-]{43}$/; // X25519 public key: 32 bytes
 const B64URL = /^[A-Za-z0-9_-]*$/;
 const DAY = 86400000;
 // Every profile is charged at least this much for its membership document, so the document can grow
@@ -171,8 +172,9 @@ export class StorageNode {
     if ((req.kdf !== undefined || !existing) && !validKdf(req.kdf)) throw new HttpError(400, 'Bad key-stretching parameters');
     if ((req.authHash !== undefined || !existing) && !KEY.test(req.authHash)) throw new HttpError(400, 'Bad sign-in proof');
     if (!existing && (req.signPub !== pub || !KEY.test(req.boxPub))) throw new HttpError(400, 'Missing public keys');
-    // The ML-KEM key is checked by shape only: whoever uses it checks the account's signature (kemSig).
-    if ((req.kemPub !== undefined || req.kemSig !== undefined) && !(KEM_PUB.test(req.kemPub) && SIG.test(req.kemSig))) throw new HttpError(400, 'Bad ML-KEM key');
+    // The ML-KEM key must pass the FIPS 203 encapsulation key check; whoever uses it also checks the account's
+    // signature (kemSig), which the node does not.
+    if ((req.kemPub !== undefined || req.kemSig !== undefined) && !(kemPubOk(req.kemPub) && typeof req.kemSig === 'string' && SIG.test(req.kemSig))) throw new HttpError(400, 'Bad ML-KEM key');
     return this.locked(`account/${acct}`, async () => {
       const current = await this.kv.getJSON(`account/${acct}`);
       const kem = req.kemPub ? { kemPub: req.kemPub, kemSig: req.kemSig } : { kemPub: current?.kemPub, kemSig: current?.kemSig };
@@ -222,7 +224,7 @@ export class StorageNode {
     if (ctx.body.length > this.config.inboxMessageBytes) throw new HttpError(413, 'Message too large');
     const msg = parseJSON(ctx.body);
     // Hybrid { v: 2, e, k, c }, or X25519 alone { e, c } from apps before hybrid wrapping.
-    const hybrid = msg.v === 2 && typeof msg.k === 'string' && KEM_PUB.test(msg.k);
+    const hybrid = msg.v === 2 && typeof msg.k === 'string' && KEM_PUB.test(msg.k) && typeof msg.e === 'string' && EPK.test(msg.e);
     if (typeof msg.e !== 'string' || typeof msg.c !== 'string' || !(hybrid || (msg.v === undefined && msg.k === undefined))) throw new HttpError(400, 'Messages must be sealed');
     return this.locked(`inbox/${acct}`, async () => {
       const keys = await this.kv.list(`inbox/${acct}/`);

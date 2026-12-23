@@ -2,6 +2,7 @@
 // still reads it. Nothing in web/ writes these formats any more.
 import { aesKey, seal, hkdf } from '../web/src/lib/crypto.mjs';
 import { saveKeyring } from '../web/src/core/account.mjs';
+import { signMembership } from '../web/src/core/membership.mjs';
 import { b64url, fromB64url, concat, utf8 } from '../web/src/lib/bytes.mjs';
 
 /** A v1 box: ephemeral X25519, HKDF-SHA-256(salt = epk ‖ pub, info = "evolve-health/v1/box|" + ctx), AES-GCM. */
@@ -35,4 +36,13 @@ export async function makeV1Account(vault) {
   await saveKeyring(session);
   await vault.db.putAccount(session.record);
   return session.record;
+}
+
+/** A profile as an app from before hybrid wrapping created it: no `grantsV` (rewritten before any node has it). */
+export async function legacyProfile(vault, profile) {
+  const space = await vault.createProfile(profile);
+  const { grantsV, ...doc } = space.membership;
+  space.membership = await signMembership(vault.session, doc);
+  await vault.db.setMeta(`membership:${space.id}`, space.membership);
+  return space;
 }

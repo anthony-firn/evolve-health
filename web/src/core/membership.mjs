@@ -6,6 +6,7 @@
 // X25519 and ML-KEM-1024 keys together: the node stores the wrapped copies but can open none of them.
 import { b64url, fromB64url, canonicalJSON, utf8, fromUtf8, randomBytes } from '../lib/bytes.mjs';
 import { sign, verify, boxFor, unbox, accountIdFor, aesKey, seal, open } from '../lib/crypto.mjs';
+import { mlkemPublicKeyOk } from '../lib/mlkem.mjs';
 
 export const ROLES = { viewer: 1, contributor: 2, manager: 3, owner: 4 };
 export const ROLE_INFO = {
@@ -22,11 +23,19 @@ const certText = (space, m) => `EHmgr1|${space}|${m.acct}|${m.signPub}`;
 export const kemText = (acct, kemPub) => `EHkem1|${acct}|${kemPub}`;
 const KEM_PUB = /^[A-Za-z0-9_-]{2091}$/; // 1,568 bytes
 const SIG = /^[A-Za-z0-9_-]{86}$/; // Ed25519: 64 bytes
-/** True when `kemPub` is an ML-KEM-1024 public key signed by the account `acct` with key `signPub`. */
+/** True when `kemPub` is an ML-KEM-1024 public key that passes the FIPS 203 encapsulation key check. */
+export const kemPubOk = (kemPub) => typeof kemPub === 'string' && KEM_PUB.test(kemPub) && mlkemPublicKeyOk(fromB64url(kemPub));
+/** True when `kemPub` is a valid ML-KEM-1024 public key signed by the account `acct` with key `signPub`. */
 export async function validKem(acct, signPub, kemPub, kemSig) {
-  return typeof kemPub === 'string' && KEM_PUB.test(kemPub) && typeof kemSig === 'string' && SIG.test(kemSig)
-    && verify(signPub, kemSig, kemText(acct, kemPub));
+  return kemPubOk(kemPub) && typeof kemSig === 'string' && SIG.test(kemSig) && verify(signPub, kemSig, kemText(acct, kemPub));
 }
+
+/**
+ * `grantsV: 2` in a membership document: every grant in it is hybrid (v2). Set by the key upgrade (and on
+ * profiles created since), never removed or lowered, and checked by clients and nodes, so an app from before
+ * hybrid wrapping cannot add a v1 grant again: its change is refused with a message to update the app.
+ */
+export const GRANTS_V = 2;
 
 export const memberOf = (doc, acct) => doc?.members?.find((m) => m.acct === acct) || null;
 export const roleOf = (doc, acct) => memberOf(doc, acct)?.role || null;
@@ -41,7 +50,7 @@ export async function signMembership(session, doc) {
 
 export async function newMembership(session, space, kind, nodes = []) {
   return signMembership(session, {
-    v: 1, space, kind, owner: session.acct, version: 1, epoch: 1, nodes,
+    v: 1, space, kind, owner: session.acct, version: 1, epoch: 1, nodes, grantsV: GRANTS_V,
     members: [{ acct: session.acct, role: 'owner', signPub: session.signPub, boxPub: session.boxPub, kemPub: session.kemPub, kemSig: session.kemSig, since: Date.now() }],
     former: [], grants: {}, certs: {}, meta: null,
   });
@@ -68,10 +77,13 @@ export async function checkMembership(doc, previous = null) {
     if ((m.kemPub !== undefined || m.kemSig !== undefined) && !await validKem(m.acct, m.signPub, m.kemPub, m.kemSig)) return 'member key mismatch';
   }
   for (const m of doc.members.filter((x) => x.role === 'manager')) if (!await hasValidCert(doc, m)) return 'manager not certified by owner';
+  if (doc.grantsV !== undefined && doc.grantsV !== GRANTS_V) return 'malformed';
+  if (doc.grantsV === GRANTS_V && Object.values(doc.grants || {}).some((g) => g?.v !== 2)) return 'grant from before hybrid wrapping: update Evolve Health to change this profile';
   if (previous) {
     if (previous.space !== doc.space || previous.owner !== doc.owner) return 'ownership changed';
     if (doc.version <= previous.version) return 'not newer';
     if (doc.epoch < previous.epoch) return 'epoch went backwards';
+    if (previous.grantsV === GRANTS_V && doc.grantsV !== GRANTS_V) return 'hybrid grants undone: update Evolve Health to change this profile';
   }
   const authority = previous || doc;
   const signer = memberOf(authority, doc.signer);
@@ -104,24 +116,34 @@ export async function grantFor(space, member, keys) {
 export async function openGrant(session, doc) {
   const box = doc.grants?.[session.acct];
   if (!box) return null;
+  if (doc.grantsV === GRANTS_V && box.v !== 2) throw new Error('A grant from before hybrid wrapping in a profile that has none');
   const grant = JSON.parse(fromUtf8(await unbox(session, box, grantContext(doc.space, session.acct))));
   if (grant.space !== doc.space) throw new Error('Grant is for a different profile');
   return grant.keys;
 }
 
 /**
- * Wrap keys for every member except the person making the change (who already holds them). Members with
- * no ML-KEM key yet get no grant: they keep the keys they had, and a manager's device grants them the rest
- * once they publish one (Vault.catchUpGrants). No grant is ever written in v1 again.
+ * Wrap keys for every member with a usable ML-KEM key; the person making the change too when `self` (key
+ * rotation: the new key is then also in the document a node accepted, should this device lose it). Members
+ * without one (none yet, or one failing the FIPS 203 check) get no grant: they keep the keys they had, and a
+ * manager's device grants them the rest once they publish a usable one (Vault.catchUpGrants). No grant is
+ * ever written in v1 again.
  */
-export async function regrant(doc, keys, actor) {
+export async function regrant(doc, keys, actor, { self = false } = {}) {
   const grants = {};
-  for (const m of doc.members) if (m.acct !== actor && m.kemPub) grants[m.acct] = await grantFor(doc.space, m, keys);
+  for (const m of doc.members) if ((self || m.acct !== actor) && kemPubOk(m.kemPub)) grants[m.acct] = await grantFor(doc.space, m, keys);
   return grants;
 }
 
-/** True while the document still holds a grant from before hybrid wrapping (v1); the next key rotation removes them. */
+/** True while the document still holds a grant from before hybrid wrapping (v1). */
 export const hasV1Grants = (doc) => Object.values(doc?.grants || {}).some((g) => g?.v !== 2);
+
+/**
+ * True for a shared profile whose current key may have been wrapped in v1 (X25519 alone) at some point: it
+ * was shared before hybrid wrapping and has not been through a key rotation since (no `grantsV`). The
+ * upgrade replaces the key, so records written afterwards are safe from copies of the old grants.
+ */
+export const needsKeyUpgrade = (doc) => doc?.grantsV !== GRANTS_V && Object.keys(doc?.grants || {}).length > 0;
 
 export const newEpochKey = () => b64url(randomBytes(32));
 

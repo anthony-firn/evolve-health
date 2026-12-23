@@ -164,10 +164,13 @@ on Linux x86-64; other hosts have not been tried).
   role change, removal with key rotation; forged membership rejected; malformed or out-of-window operations
   skipped; records with an object where text is shown not used and counted, an older copy shown marked,
   records earlier versions wrote still open; membership pinned against rollback; hosted shares; a node's 403 alone never removes a profile;
-  keyrings from before ML-KEM migrating on unlock (also on two devices at once), v1 grants and invite replies
-  still read, key rotation removing v1 grants from the node, members without an ML-KEM key caught up later.
+  keyrings from before ML-KEM migrating on unlock (also on two devices at once) and a lost key recovered from a
+  node, v1 grants and invite replies still read, the key upgrade running by itself and removing v1 grants from
+  the node, v1 grants refused after it, members without a usable ML-KEM key (or with one failing the FIPS 203
+  check) caught up later without holding up removals, a new key used only once a node took it, a member's
+  other key replacing the one in their entry.
 - `tests/crypto.test.mjs`: ML-KEM-1024 against NIST ACVP known answers (`tests/mlkem1024-acvp.json`) in the
-  WebAssembly build; hybrid key wrapping, v1 key wrapping, AES-256-GCM and Ed25519 reject a wrong key, a wrong
+  WebAssembly build, and the public key check that runs without it; hybrid key wrapping, v1 key wrapping, AES-256-GCM and Ed25519 reject a wrong key, a wrong
   context or any changed byte, and hybrid boxes reject a removed, replaced or swapped half and v1 boxes relabelled
   as v2; padding buckets; the account key needs both the passphrase and the Secret Key.
 - `tests/node.test.mjs`: registration codes, quotas, manager limits, erasure, request freshness, CORS,

@@ -76,7 +76,7 @@ async function sessionFrom(record, keyring, amk) {
  * A version 1 keyring gains an ML-KEM-1024 key pair when it is unlocked, and is sealed again as version 2
  * (header version + 1). Nothing else changes. The caller saves the account record (`session.migrated`).
  */
-async function migrateKeyring(session) {
+export async function migrateKeyring(session) {
   session.keyring.kems = [await newKem(session.signer, session.acct)];
   session.keyring.v = KEYRING_VERSION;
   adoptKeyring(session, session.keyring);
@@ -115,7 +115,11 @@ export async function unlock(record, passphrase) {
   const keyring = JSON.parse(fromUtf8(await open(amk, fromB64url(record.header.c), headerAad(record.acct, record.header.version))));
   if (keyring.acct !== record.acct) throw new Error('This keyring belongs to a different account');
   const session = await sessionFrom(record, keyring, amk);
-  if (!keyring.kems?.length) await migrateKeyring(session);
+  // An account that published a key and has none in its keyring lost it (an app version that dropped it when
+  // merging keyrings): Vault.recoverKem looks in the keyring a node holds before making another one.
+  if (!keyring.kems?.length) {
+    if (record.kemPub) session.kemLost = true; else await migrateKeyring(session);
+  }
   return session;
 }
 

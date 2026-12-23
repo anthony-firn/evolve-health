@@ -16,7 +16,7 @@ import { FsKV } from '../node/fs-kv.mjs';
 import { fetchShare } from '../web/src/core/sync.mjs';
 import { sealShare, openShare, pinProof, pinProofHash } from '../web/src/share/package.mjs';
 import { sign } from '../web/src/lib/crypto.mjs';
-import { b64url, utf8, randomId } from '../web/src/lib/bytes.mjs';
+import { b64url, fromB64url, utf8, randomId } from '../web/src/lib/bytes.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
 const cleanup = [];
@@ -247,12 +247,19 @@ test('nodes keep accounts\' signed ML-KEM keys and hybrid inbox messages, and sa
   const put = (body) => v.client(url).request('PUT', `/v1/accounts/${acct}`, { session: v.session, body: { header: { ...rec.header, version: rec.header.version + 1 }, ...body } });
   await assert.rejects(put({ kemPub: 'A'.repeat(43), kemSig: rec.kemSig }), /Bad ML-KEM key/);
   await assert.rejects(put({ kemPub: rec.kemPub }), /Bad ML-KEM key/, 'a key comes with its signature');
+  await assert.rejects(put({ kemPub: [rec.kemPub], kemSig: rec.kemSig }), /Bad ML-KEM key/, 'text only: a list of one passes a pattern test');
+  await assert.rejects(put({ kemPub: rec.kemPub, kemSig: [rec.kemSig] }), /Bad ML-KEM key/);
+  const overQ = fromB64url(rec.kemPub);
+  overQ[0] = 0xff; overQ[1] |= 0x0f; // the first coefficient is 4095, not below q = 3329
+  await assert.rejects(put({ kemPub: b64url(overQ), kemSig: rec.kemSig }), /Bad ML-KEM key/, 'the FIPS 203 encapsulation key check');
+  assert.equal((await (await fetch(`${url}/v1/accounts/${acct}/public`)).json()).kemPub, v.session.kemPub, 'the key is unchanged');
 
   const post = (body) => fetch(`${url}/v1/accounts/${acct}/inbox`, { method: 'POST', body: JSON.stringify(body) });
   const k = b64url(new Uint8Array(1568));
-  assert.equal((await post({ v: 2, e: 'e', k, c: 'c' })).status, 201);
+  const e = b64url(new Uint8Array(32));
+  assert.equal((await post({ v: 2, e, k, c: 'c' })).status, 201);
   assert.equal((await post({ e: 'e', c: 'c' })).status, 201, 'X25519 alone, from apps before hybrid wrapping');
-  for (const bad of [{ v: 2, e: 'e', c: 'c' }, { v: 2, e: 'e', k: 'short', c: 'c' }, { v: 3, e: 'e', k, c: 'c' }, { e: 'e', k, c: 'c' }]) {
+  for (const bad of [{ v: 2, e, c: 'c' }, { v: 2, e, k: 'short', c: 'c' }, { v: 3, e, k, c: 'c' }, { e, k, c: 'c' }, { v: 2, e: 'e', k, c: 'c' }, { v: 2, e: [e], k, c: 'c' }]) {
     assert.equal((await post(bad)).status, 400, JSON.stringify(bad).slice(0, 40));
   }
   const { messages } = await v.client(url).request('GET', `/v1/accounts/${acct}/inbox`, { session: v.session });

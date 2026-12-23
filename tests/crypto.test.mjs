@@ -3,8 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { aesKey, seal, open, DecryptError, pad, unpad, generateSigning, importSigner, sign, verify, generateBox, generateKem, importBoxKey, boxFor, unbox, sha256 } from '../web/src/lib/crypto.mjs';
-import { MLKEM, mlkemKeyPair, mlkemEncapsulate, mlkemDecapsulate } from '../web/src/lib/mlkem.mjs';
+import { aesKey, seal, open, DecryptError, pad, unpad, generateSigning, importSigner, sign, verify, generateBox, generateKem, importBoxKey, boxFor, unbox, sha256, hybridKey } from '../web/src/lib/crypto.mjs';
+import { MLKEM, mlkemKeyPair, mlkemEncapsulate, mlkemDecapsulate, mlkemPublicKeyOk } from '../web/src/lib/mlkem.mjs';
 import { createAccount, unlock } from '../web/src/core/account.mjs';
 import { b64url, fromB64url, utf8, fromUtf8, randomBytes, hex } from '../web/src/lib/bytes.mjs';
 import { legacyBoxFor } from './legacy-v1.mjs';
@@ -64,6 +64,33 @@ test('ML-KEM-1024 in the WebAssembly module matches NIST ACVP known answers', as
   }
   assert.equal(v.keyGen.length + v.encapsulation.length + v.decapsulation.length + v.encapsulationKeyCheck.length + v.decapsulationKeyCheck.length, 47);
   await assert.rejects(mlkemKeyPair(new Uint8Array(63)), /must be 64 bytes/);
+});
+
+test('the ML-KEM-1024 public key check outside the WebAssembly agrees with ACVP and with libcrux', async () => {
+  const v = JSON.parse(await readFile(new URL('./mlkem1024-acvp.json', import.meta.url), 'utf8'));
+  for (const t of v.encapsulationKeyCheck) assert.equal(mlkemPublicKeyOk(unhex(t.ek)), t.testPassed, `${t.tcId} (${t.reason})`);
+  const { pub } = await generateKem();
+  assert.equal(mlkemPublicKeyOk(pub), true);
+  const changed = (edit) => { const k = pub.slice(); edit(k); return k; };
+  const bad = [
+    changed((k) => { k[0] = 0x01; k[1] = (k[1] & 0xf0) | 0x0d; }), // first coefficient = q = 3329
+    changed((k) => { k[1535] = 0xff; }), // last coefficient ≥ 4080
+    changed((k) => { k[768] = 0xff; k[769] |= 0x0f; }), // one in the middle = 4095
+  ];
+  for (const k of bad) {
+    assert.equal(mlkemPublicKeyOk(k), false);
+    await assert.rejects(mlkemEncapsulate(k), /Invalid ML-KEM-1024 public key/, 'libcrux refuses it too');
+  }
+  const edge = changed((k) => { k[0] = 0x00; k[1] = (k[1] & 0xf0) | 0x0d; k.fill(0xff, 1536); }); // 3328, and any seed bytes
+  assert.equal(mlkemPublicKeyOk(edge), true);
+  await mlkemEncapsulate(edge);
+  for (const k of [pub.slice(0, 1567), new Uint8Array(1569), [...pub], b64url(pub), null]) assert.equal(mlkemPublicKeyOk(k), false);
+});
+
+test('the hybrid wrapping key refuses an all-zero X25519 shared secret by itself', async () => {
+  const rest = () => [new Uint8Array(MLKEM.ciphertext), randomBytes(32), randomBytes(MLKEM.publicKey), randomBytes(32), 'test'];
+  await assert.rejects(hybridKey(randomBytes(32), new Uint8Array(32), ...rest()), DecryptError);
+  assert.ok(await hybridKey(randomBytes(32), randomBytes(32), ...rest()), 'any other shared secret gives a key');
 });
 
 /** A recipient as an unlocked session holds its keys. */
