@@ -4,6 +4,8 @@ python3 tools/check_vendor.py              every locked crate is vendored once, 
                                            THIRD_PARTY.json record carry the checksum in Cargo.lock
 python3 tools/check_vendor.py --registry   also download each .crate from static.crates.io, check its SHA-256
                                            against Cargo.lock and compare it file by file with the vendored copy
+python3 tools/check_vendor.py --strict     fail, rather than warn, when cargo is not installed to show that no build
+                                           compiles a manifest-only crate (CI passes it)
 
 Standard library only (Python 3.11+). cargo itself checks the files against .cargo-checksum.json when it builds.
 cargo vendor adds .cargo-checksum.json and leaves out a crate's top-level .gitattributes and .gitignore; nothing else
@@ -52,6 +54,7 @@ def compiled():
 
 def main():
     registry = '--registry' in sys.argv[1:]
+    strict = '--strict' in sys.argv[1:]
     lock = tomllib.loads((CRATE / 'Cargo.lock').read_text())
     locked = {f'{p["name"]}-{p["version"]}': p for p in lock['package'] if 'source' in p}
     records = {f'{r["name"]}-{r["version"]}': r for r in json.loads((ROOT / 'THIRD_PARTY.json').read_text())['items']}
@@ -61,7 +64,9 @@ def main():
     problems += [f'{k}: in Cargo.lock but not in THIRD_PARTY.json' for k in sorted(set(locked) - set(records))]
     stubs = {k for k, r in records.items() if r.get('vendored') == 'manifest only'}
     built = compiled()
-    if built is None:
+    if built is None and strict:
+        problems.append('cargo not found: cannot check that the manifest-only crates are never compiled (--strict)')
+    elif built is None:
         print('cargo not found: not checked that the manifest-only crates are never compiled', file=sys.stderr)
     else:
         problems += [f'{k}: marked manifest only, but a build compiles it' for k in sorted(stubs & built)]

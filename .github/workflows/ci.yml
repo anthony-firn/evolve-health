@@ -45,7 +45,7 @@ jobs:
           rustup toolchain install
           rustc --version
       - name: The vendored crates are the crates.io packages pinned in Cargo.lock, file for file
-        run: python3 tools/check_vendor.py --registry
+        run: python3 tools/check_vendor.py --registry --strict
       # No cache: every run builds from scratch, so a restored target directory never stands in for a rebuild.
       - name: Rust tests (RFC 9106 vector, ML-KEM round trip), then build the module offline with tools/build_wasm.sh
         id: build
