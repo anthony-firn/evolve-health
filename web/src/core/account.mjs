@@ -172,7 +172,7 @@ export function mergeKeyrings(a, b) {
     if (Object.keys(others).length) mine.otherKeys = others; else delete mine.otherKeys;
     const undone = [...new Map([...(ours.undone || []), ...(theirs.undone || [])].map((u) => [`${u.acct}|${u.removedIn}`, u])).values()]; // see Vault.applyMembership
     if (undone.length) mine.undone = undone; else delete mine.undone;
-    if ((entry.version || 0) > (mine.version || 0)) { if (entry.home) mine.home = entry.home; else delete mine.home; } // the home node of the newer pin
+    if ((entry.version || 0) > (mine.version || 0)) for (const k of ['home', 'homeMoved']) { if (entry[k] !== undefined) mine[k] = entry[k]; else delete mine[k]; } // of the newer pin
     for (const k of ['version', 'epoch']) if (entry[k] > (mine[k] || 0)) mine[k] = entry[k]; // membership pins only move forward
     if (entry.removed && !mine.removed && (entry.removedAt || 0) > (mine.addedAt || 0)) mine.removed = entry.removed;
   }

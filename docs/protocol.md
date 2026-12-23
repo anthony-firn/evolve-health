@@ -97,14 +97,20 @@ version it follows) with `?base=<sig of that document>`, and takes effect on the
 has accepted it; the device then copies it to the other nodes with `?copy=1`. A profile without nodes changes at
 once. The home node's 409 means it holds another document (another change won, or the device missed one): the
 device loads the home node's document. A 422 is a rule the document breaks. Devices write `home`, and `homeId`
-from the home node's `/v1/info`, down in the first change they make, and set `homeMoved` to the version that
-moves the home node. A node takes no copy when its stored document names it home (by `homeId`, else by its
-configured public address), unless the copy moves the home node away; a copy that skips versions must be signed
-by the owner, and one more than 64 versions ahead must also have a higher epoch. Devices take a newer document
-only from the home node, and from any other node only one with a higher `homeMoved`; a newer document there that
-they cannot follow is a sync problem. A device without the profile takes it only from its home node (the
-keyring's `home`, else one of the account's nodes that the document names) and waits while that node does not
-answer; an invite is accepted only from the home node too. At the same version, a different document on the home
+from the home node's `/v1/info`, down in the first change they make, and set `homeMoved` to the version that moves
+the home node. Only the owner sets or changes `homeId`; when the home node answers 404 with another id (it lost
+its data), the owner's device writes the new id there as an ordinary change, and other devices report it instead
+of copying there. A node takes no copy when its stored document names it home (by `homeId`, else by its configured
+public address), unless the copy is the owner's (a home node restored from a backup catches up) or moves the home
+node away; a copy more than 64 versions ahead must be the owner's and have a higher epoch. Devices take a newer
+document only from the home node, and from any other node only one with a higher `homeMoved`; a newer document
+there that they cannot follow is a sync problem, as is, for a device that is not the owner's, a home node holding
+an older document than its own. A device without the profile takes it only from its home node: any node's document
+only points there, and is followed when it names the keyring's `home` (with none, one of the nodes asked), or when
+it is the owner's and newer than the keyring's pins in version and `homeMoved`. The home node is asked even when
+the account does not use it yet (it registers there first), each step must follow from the one before, and while
+the home node does not answer the sync problem names it. An invite is accepted the same way. A document without
+`home` (from before it) is taken from any node it lists. At the same version, a different document on the home
 node (two sides of a split an older app made) replaces the device's, after checking it as a first-seen document
 that does not lower its pins or drop `grantsV`. When the home node is gone for good, the owner adds another node
 as home with a key rotation that the new node accepts (the old home stays listed).

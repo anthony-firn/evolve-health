@@ -294,12 +294,11 @@ export class StorageNode {
       if (held && base === null && !copy && (held.home !== undefined || held.grantsV !== undefined)) {
         throw new HttpError(422, 'Membership rejected: update Evolve Health to change this profile');
       }
-      // The home node takes no copies, except the owner's move of the home away from it. Elsewhere, a copy that
-      // skips versions must be the owner's, and one far ahead also needs a new key, as a home move has.
+      // The home node takes no copies but the owner's (to a home node restored from a backup) and the owner's move of
+      // the home away from it. A copy far ahead must be the owner's, with a new key, as a home move has.
       if (held && copy) {
         const owners = doc.signer === doc.owner;
-        const refused = (homeOf(doc) === homeOf(held) && await this.isHome(held) && 'the home node takes changes, not copies')
-          || (doc.version > held.version + 1 && !owners && 'only the owner’s copies may skip versions')
+        const refused = (!owners && homeOf(doc) === homeOf(held) && await this.isHome(held) && 'the home node takes changes, not copies')
           || (doc.version > held.version + COPY_AHEAD && !(owners && doc.epoch > held.epoch) && 'too far ahead');
         if (refused) throw new HttpError(422, `Membership rejected: ${refused}`);
       }

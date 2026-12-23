@@ -1,6 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { argon2idInline } from '../web/src/lib/kdf.mjs';
@@ -1715,7 +1715,7 @@ test('versions are whole numbers a change can follow, so a node serving any docu
   owner.lock(); mal.lock();
 });
 
-test('the home node takes a change only on top of the document it holds, and no copies; an app from before 0.3.0 is told to update', async () => {
+test('the home node takes a change only on top of the document it holds, and no copies but the owner’s; an app from before 0.3.0 is told to update', async () => {
   const { owner, profile, helper } = await sharedProfile('Ora', 'Pia');
   clearTimeout(owner.syncSoon);
   const held = profile.membership;
@@ -1727,7 +1727,11 @@ test('the home node takes a change only on top of the document it holds, and no 
   await assert.rejects(put(second, `?base=${held.sig}`), (err) => err.status === 409 && /built on an older document/.test(err.message), 'built on a document the node no longer holds');
   await assert.rejects(put(await next(first, { version: first.version + 2 }), `?base=${first.sig}`), (err) => err.status === 422 && /not the next version/.test(err.message));
   await assert.rejects(put(await next(first)), (err) => err.status === 422 && /update Evolve Health to change this profile/.test(err.message), 'no base: an app from before 0.3.0');
-  await assert.rejects(put(await next(first), '?copy=1'), (err) => err.status === 422 && /the home node takes changes, not copies/.test(err.message));
+  const theirs = await signMembership(helper.session, { ...structuredClone(first), version: first.version + 1 });
+  await assert.rejects(helper.client(url).request('PUT', `/v1/spaces/${profile.id}?copy=1`, { session: helper.session, body: theirs }),
+    (err) => err.status === 422 && /the home node takes changes, not copies/.test(err.message));
+  const mine = await next(first);
+  assert.equal((await put(mine, '?copy=1')).version, mine.version, 'the owner’s copy is taken: a home node restored from a backup catches up');
   owner.lock(); helper.lock();
 });
 
@@ -1792,20 +1796,38 @@ test('copies never change the home node’s document, and a copy cannot jump far
       const forged = await signMembership(mel.session, { ...structuredClone(before), version, epoch: held.epoch });
       await assert.rejects(copy(mel, url, forged), refused(/the home node takes changes, not copies/));
     }
-    // Elsewhere a copy skips versions only if it is the owner's, and goes far ahead only with a new key.
-    const skipping = await signMembership(mel.session, { ...structuredClone(before), version: held.version + 2, epoch: held.epoch });
-    await assert.rejects(copy(mel, url2, skipping), refused(/only the owner’s copies may skip versions/));
+    // A copy more than 64 versions ahead must be the owner's and bring a new key, at any node.
+    const far = await signMembership(mel.session, { ...structuredClone(held), version: held.version + 65 });
+    await assert.rejects(copy(mel, url2, far), refused(/too far ahead/));
     const frozen = await signMembership(owner.session, { ...structuredClone(held), version: 2 ** 53 - 1 });
-    await assert.rejects(copy(owner, url2, frozen), refused(/too far ahead/));
+    for (const node of [url, url2]) await assert.rejects(copy(owner, node, frozen), refused(/too far ahead/));
     for (const node of [url, url2]) assert.equal((await docAt(owner, node, profile.id)).sig, held.sig, 'neither node took any of them');
 
-    // Membership still changes, and its copies still pass.
-    await owner.changeRole(profile, mel.session.acct, 'viewer');
-    await sync(owner);
+    // Membership still changes, and a node that missed changes catches up from a manager's copy.
+    reach(owner, [url]);
+    await owner.updateMembership(profile, (doc) => doc);
+    await owner.updateMembership(profile, (doc) => doc);
+    reach(owner, null);
+    assert.equal((await docAt(owner, url2, profile.id)).sig, held.sig, 'the other node missed both');
+    await mel.syncAll();
+    await mel.updateMembership(mel.space(profile.id), (doc) => doc);
     const now = await docAt(owner, url, profile.id);
-    assert.equal(now.version, held.version + 1);
-    assert.equal((await docAt(owner, url2, profile.id)).sig, now.sig);
+    assert.equal(now.version, held.version + 3);
+    assert.equal((await docAt(owner, url2, profile.id)).sig, now.sig, 'a manager’s copy brings it up to date');
     assert.ok(!memberOf(now, pip.session.acct), 'Pip stays removed');
+
+    // Only the owner names the home node's id, also where a document has none; a manager's device leaves it out.
+    const named = await signMembership(mel.session, { ...structuredClone(now), version: now.version + 1, homeId: randomId(16) });
+    assert.equal(await checkMembership(named, now), 'only the owner can change the home node');
+    const { homeId, ...unnamed } = structuredClone(now);
+    const naming = await signMembership(mel.session, { ...structuredClone(unnamed), version: now.version + 1, homeId });
+    assert.equal(await checkMembership(naming, unnamed), 'only the owner can change the home node');
+    owner.nodeId = async () => undefined; // as with a node from before ids
+    await owner.syncAll();
+    await owner.updateMembership(profile, (doc) => { delete doc.homeId; return doc; });
+    await mel.syncAll();
+    await mel.updateMembership(mel.space(profile.id), (doc) => doc);
+    assert.equal((await docAt(owner, url, profile.id)).homeId, undefined, 'a manager’s change does not name it');
     owner.lock(); pip.lock(); mel.lock();
   });
 });
@@ -1821,7 +1843,7 @@ test('a new device takes a profile only from its home node: what another node se
     await sync(owner);
     const onMoe = moe.space(profile.id);
     // A manager's document far ahead, naming the second node as home: that node refuses it as a copy...
-    const planted = await signMembership(moe.session, { ...structuredClone(onMoe.membership), version: 2 ** 53 - 1, home: url2 });
+    let planted = await signMembership(moe.session, { ...structuredClone(onMoe.membership), version: 2 ** 53 - 1, home: url2 });
     await assert.rejects(moe.client(url2).request('PUT', `/v1/spaces/${profile.id}?copy=1`, { session: moe.session, body: planted }), (err) => err.status === 422);
 
     // ...so here it serves it as a lying node would, while the home node does not answer a new laptop.
@@ -1839,7 +1861,16 @@ test('a new device takes a profile only from its home node: what another node se
     await laptop.syncAll();
     assert.equal(laptop.space(profile.id), null, 'not taken');
     assert.ok(laptop.keyring.spaces[profile.id].version <= profile.membership.version, 'nor pinned');
-    assert.match(laptop.nodeStatus.get(url2).error, /waits for its home node/);
+    assert.match(laptop.nodeStatus.get(url2).error, /names a home node this device cannot confirm yet/);
+    // Nor a manager's document claiming a later move, nor an owner's naming another home without a later move (as
+    // the far side of a race could).
+    const doc = profile.membership, later = doc.version + 5;
+    for (const [session, extra] of [[moe.session, { homeMoved: later }], [owner.session, {}]]) {
+      planted = await signMembership(session, { ...structuredClone(doc), version: later, home: url2, ...extra });
+      await laptop.syncAll();
+      assert.equal(laptop.space(profile.id), null, 'not taken either');
+      assert.match(laptop.nodeStatus.get(url2).error, /names a home node this device cannot confirm yet/);
+    }
 
     // Once the home node answers, its document is taken, and the pins the account shares stay real.
     laptop.client = real;
@@ -1875,6 +1906,7 @@ test('a home move holds: a device that missed it cannot move the home back by ch
     reach(phone, [url2]); reach(laptop, [url]);
     await phone.addNode(url2, { home: true });
     const move = profile.membership;
+    assert.equal(phone.keyring.spaces[profile.id].homeMoved, move.homeMoved, 'the keyring records the move');
     await laptop.removeMember(onLaptop, pax.session.acct);
     await laptop.changeRole(onLaptop, qua.session.acct, 'viewer');
     assert.equal(onLaptop.membership.epoch, move.epoch);
@@ -1887,4 +1919,226 @@ test('a home move holds: a device that missed it cannot move the home back by ch
     assert.equal((await docAt(phone, url2, profile.id)).sig, move.sig, 'and so does the new home node');
     phone.lock(); laptop.lock(); pax.lock(); qua.lock();
   });
+});
+
+/** A node at a fixed address that can stop, lose everything (and with it its id) or go back to a backup of its data. */
+async function restartableNode() {
+  const dir = await mkdtemp(join(tmpdir(), 'eh-node-'));
+  let server = null, port = 0;
+  const up = async () => {
+    if (server) return;
+    server = createServer({ dataDir: dir, rateLimit: 1e6 });
+    await new Promise((r) => server.listen(port, '127.0.0.1', r));
+    port = server.address().port;
+  };
+  const down = async () => { if (!server) return; server.closeAllConnections(); await new Promise((r) => server.close(r)); server = null; };
+  await up();
+  const copies = [];
+  return {
+    url: `http://127.0.0.1:${port}`, up, down,
+    backup: async () => { const to = await mkdtemp(join(tmpdir(), 'eh-backup-')); copies.push(to); await cp(dir, to, { recursive: true }); return to; },
+    restore: async (from) => { await down(); await rm(dir, { recursive: true, force: true }); await cp(from, dir, { recursive: true }); await up(); },
+    wipe: async () => { await down(); await rm(dir, { recursive: true, force: true }); await mkdir(dir); await up(); },
+    close: async () => { await down(); for (const d of [dir, ...copies]) await rm(d, { recursive: true, force: true }); },
+  };
+}
+
+const syncTwice = async (v) => { await v.syncAll(); await v.syncAll(); };
+/** Only the test syncs this device: no scheduled or periodic syncs that would race the steps. */
+const quiet = (v) => { v.scheduleSync = () => {}; clearTimeout(v.syncSoon); clearInterval(v.timer); };
+const problems = (v) => [...v.nodeStatus.values()].filter((s) => !s.ok).map((s) => s.error).join(' | ');
+
+/**
+ * One row of the table below: the owner changes the home node (or not) while Pat's phone is put away and Quinn
+ * waits for approval, the home node is then up, down, wiped or restored from a backup, and each way a device gets
+ * the profile is tried: Pat's new laptop (Emergency Kit), the phone (a device that missed the change), a device
+ * restored from Pat's backup file, and Quinn (an invitee). Returns what each device ended with.
+ */
+async function homeChangeRow(change, state) {
+  const [A, B, C] = [await restartableNode(), await restartableNode(), await restartableNode()];
+  const vaults = [];
+  try {
+    const owner = await account('Ola'); vaults.push(owner);
+    quiet(owner);
+    await owner.addNode(A.url);
+    await owner.addNode(B.url);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Ola' });
+    await profile.put('note', { title: 'before' });
+    await sync(owner);
+    const pat = await invite(owner, profile, 'Pat', 'manager'); vaults.push(pat); // a manager: its devices copy to nodes
+    quiet(pat);
+    await pat.syncAll(); // its keyring, with the pins, reaches the nodes
+    const rec = pat.session.record, file = await pat.exportBackup();
+    const { code } = await owner.createInvite(profile, { role: 'contributor', label: 'Quinn' });
+    const quinn = await account('Quinn'); vaults.push(quinn);
+    quiet(quinn);
+    await quinn.acceptInvite(code);
+    await owner.syncAll();
+    const H = { none: A, removeNode: B, hatch: C }[change];
+    let saved = change === 'hatch' ? null : await H.backup(); // the escape hatch's new home has nothing before it
+    const old = pat.space(profile.id).membership;
+    pat.lock(); // put away
+
+    if (change === 'removeNode') await owner.removeNode(A.url);
+    if (change === 'hatch') { await A.down(); await owner.addNode(C.url, { home: true }); }
+    await owner.syncAll();
+    saved ??= await H.backup();
+    await owner.approveRequest(owner.requests().find((r) => r.acct === quinn.session.acct).id);
+    await owner.syncAll();
+    assert.equal(homeOf(profile.membership), H.url);
+    const docs = { D: profile.membership.sig, old: old.sig, M: change === 'removeNode' ? (await docAt(owner, A.url, profile.id)).sig : undefined };
+    if (state === 'down') await H.down();
+    if (state === 'wiped') {
+      await H.wipe();
+      // PRE-EXISTING (as on main): a device registers its account at a node again only when its keyring changes.
+      for (const [v, acct] of [[owner, owner.session.acct], [pat, rec.acct], [quinn, quinn.session.acct]]) await v.db.setMeta(`header:${acct}:${H.url}`, null);
+    }
+    if (state === 'restored') await H.restore(saved);
+
+    const laptop = await Vault.open({ memory: true }); vaults.push(laptop);
+    quiet(laptop);
+    await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', rec, [A.url, B.url])), passphraseOf('Pat'));
+    await pat.unlock(rec.acct, passphraseOf('Pat'));
+    quiet(pat);
+    const restored = await Vault.open({ memory: true }); vaults.push(restored);
+    quiet(restored);
+    await restored.restoreBackup(file, rec.secretKey, passphraseOf('Pat'));
+    quiet(restored); quiet(laptop);
+    const devices = { new: laptop, stale: pat, backup: restored, invitee: quinn };
+    const before = {};
+    for (const [kind, d] of Object.entries(devices)) {
+      await syncTwice(d);
+      const sig = d.space(profile.id)?.membership.sig;
+      before[kind] = { doc: sig ? Object.keys(docs).find((k) => docs[k] === sig) ?? 'other' : null, problems: problems(d) };
+    }
+
+    // Repair: the home node answers again; the owner's device brings a wiped or restored one up to date.
+    if (state === 'down') await H.up();
+    await syncTwice(owner);
+    const latest = profile.membership.sig, atHome = await docAt(owner, H.url, profile.id);
+    const after = { home: atHome.sig === latest && atHome.homeId === (await owner.client(H.url).info()).id };
+    for (const [kind, d] of Object.entries(devices)) { await syncTwice(d); after[kind] = d.space(profile.id)?.membership.sig === latest; }
+    return { before, after, nodes: { A: A.url, B: B.url, C: C.url } };
+  } finally {
+    for (const v of vaults) v.lock();
+    for (const n of [A, B, C]) await n.close();
+  }
+}
+
+/** A profile from before home nodes (no `home`), whose lowest-addressed node, its home, is gone. */
+async function mainProfileRow() {
+  const [A, B] = [await restartableNode(), await restartableNode()];
+  const [low, other] = [A, B].sort((x, y) => (x.url < y.url ? -1 : 1));
+  const vaults = [];
+  try {
+    const owner = await account('Ola'); vaults.push(owner);
+    quiet(owner);
+    await owner.addNode(A.url);
+    await owner.addNode(B.url);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Ola' });
+    const { grantsV, home, homeId, ...v1 } = profile.membership;
+    profile.membership = await signMembership(owner.session, v1);
+    await owner.db.setMeta(`membership:${profile.id}`, profile.membership);
+    await sync(owner);
+    const [pat, quinn] = [await account('Pat'), await account('Quinn')]; vaults.push(pat, quinn);
+    quiet(pat); quiet(quinn);
+    // As an app from before home nodes adds someone: a v1 grant, written to the nodes without a base.
+    const add = async (doc, v, version) => {
+      const s = v.session, entry = { acct: s.acct, role: 'contributor', signPub: s.signPub, boxPub: s.boxPub, since: Date.now() };
+      v.keyring.pending = [{ space: profile.id, owner: owner.session.acct, inviter: owner.session.acct, inviterSign: owner.session.signPub,
+        inviterBox: owner.session.boxPub, nodes: [A.url, B.url], inviteId: 'v1', label: '', from: '', role: 'contributor', at: Date.now(), code: '' }];
+      await v.persistKeyring();
+      return signMembership(owner.session, { ...structuredClone(doc), version, members: [...doc.members, entry],
+        grants: { ...doc.grants, [s.acct]: await legacyGrant(profile.id, entry, profile.rawKeys) } });
+    };
+    const oldApp = async (doc, nodes) => { for (const n of nodes) await owner.client(n.url).request('PUT', `/v1/spaces/${profile.id}`, { session: owner.session, body: doc }); };
+    const joined = await add(profile.membership, pat, 2);
+    await oldApp(joined, [A, B]);
+    await syncTwice(pat);
+    assert.ok(pat.space(profile.id), 'Pat joined the profile from before home nodes');
+    const rec = pat.session.record, file = await pat.exportBackup();
+    pat.lock();
+    await low.down();
+    const later = await add(joined, quinn, 3);
+    await oldApp(later, [other]);
+
+    const laptop = await Vault.open({ memory: true }); vaults.push(laptop);
+    quiet(laptop);
+    await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', rec, [A.url, B.url])), passphraseOf('Pat'));
+    await pat.unlock(rec.acct, passphraseOf('Pat'));
+    quiet(pat);
+    const restored = await Vault.open({ memory: true }); vaults.push(restored);
+    quiet(restored);
+    await restored.restoreBackup(file, rec.secretKey, passphraseOf('Pat'));
+    quiet(restored); quiet(laptop);
+    const devices = { new: laptop, stale: pat, backup: restored, invitee: quinn };
+    const before = {}, after = {};
+    for (const [kind, d] of Object.entries(devices)) {
+      await syncTwice(d);
+      before[kind] = { doc: d.space(profile.id)?.membership.sig === later.sig ? 'D' : 'other', problems: problems(d) };
+    }
+    await low.up();
+    for (const [kind, d] of Object.entries(devices)) { await syncTwice(d); after[kind] = d.space(profile.id)?.membership.sig === later.sig; }
+    return { before, after };
+  } finally {
+    for (const v of vaults) v.lock();
+    for (const n of [A, B]) await n.close();
+  }
+}
+
+test('every way a device gets a profile, across home changes and home node states: the home node’s document, or a specific sync problem', async (t) => {
+  const waits = (url) => [null, `waits for its home node (${url})`];
+  const behind = (url) => [null, `The home node (${url}) of a profile on this node holds a membership document this device cannot follow`];
+  const unreachable = (url) => [null, `Could not reach ${new URL(url).host}`];
+  const restoredHome = 'holds an older membership document (restored from a backup?)';
+  const lostData = 'The profile’s home node lost its data (it has a new id)';
+  // What each device has before the repair: [document, sync problem it shows]. D: the latest (it adds Quinn); old:
+  // the one before the change; M: the old home's document that moves the home (removeNode). The node restored from a
+  // backup goes back to before the change, or for the escape hatch, to just after it. Quinn without a document
+  // listing Quinn (one only the lost or unreachable home held) still waits for approval: [null].
+  const table = ({ A, B, C }) => ({
+    none: {
+      up: { new: ['D'], stale: ['D'], backup: ['D'], invitee: ['D'] },
+      down: { new: waits(A), stale: ['old'], backup: ['old'], invitee: waits(A) },
+      wiped: { new: waits(A), stale: ['old', lostData], backup: ['old', lostData], invitee: waits(A) },
+      restored: { new: ['old'], stale: ['old'], backup: ['old'], invitee: waits(A) },
+    },
+    removeNode: {
+      up: { new: ['D'], stale: ['D'], backup: ['D'], invitee: ['D'] },
+      down: { new: waits(B), stale: ['M'], backup: ['M'], invitee: unreachable(B) },
+      wiped: { new: waits(B), stale: ['M', lostData], backup: ['M', lostData], invitee: [null] },
+      restored: { new: behind(B), stale: ['M', restoredHome], backup: ['M', restoredHome], invitee: [null] },
+    },
+    hatch: {
+      up: { new: ['D'], stale: ['D'], backup: ['D'], invitee: ['D'] },
+      down: { new: waits(C), stale: ['D'], backup: ['D'], invitee: waits(C) },
+      wiped: { new: waits(C), stale: ['D', lostData], backup: ['D', lostData], invitee: waits(C) },
+      restored: { new: behind(C), stale: ['D', restoredHome], backup: ['D', restoredHome], invitee: waits(C) },
+    },
+  });
+  const failures = [];
+  for (const change of ['none', 'removeNode', 'hatch']) {
+    for (const state of ['up', 'down', 'wiped', 'restored']) {
+      const row = `${change}/${state}`;
+      let result;
+      try { result = await homeChangeRow(change, state); } catch (err) { failures.push(`${row}: ${err.stack}`); continue; }
+      const want = table(result.nodes)[change][state];
+      for (const [kind, [doc, problem]] of Object.entries(want)) {
+        const got = result.before[kind];
+        const ok = got.doc === doc && (!problem || got.problems.includes(problem)) && result.after[kind];
+        t.diagnostic(`${ok ? 'ok ' : 'BAD'} ${row} ${kind}: ${got.doc ?? 'not open'}${got.problems ? ` (${got.problems})` : ''}; after repair ${result.after[kind] ? 'latest' : 'NOT latest'}`);
+        if (!ok) failures.push(`${row} ${kind}: wanted ${doc ?? 'not open'}${problem ? ` + "${problem}"` : ''}, got ${JSON.stringify(got)}, after repair ${result.after[kind]}`);
+      }
+      if (!result.after.home) failures.push(`${row}: after the repair the home node does not hold the latest, naming its id`);
+    }
+  }
+  try {
+    const result = await mainProfileRow();
+    for (const kind of ['new', 'stale', 'backup', 'invitee']) {
+      const ok = result.before[kind].doc === 'D' && result.after[kind];
+      t.diagnostic(`${ok ? 'ok ' : 'BAD'} main/lowest-dead ${kind}: ${result.before[kind].doc} (${result.before[kind].problems})`);
+      if (!ok) failures.push(`main/lowest-dead ${kind}: ${JSON.stringify(result.before[kind])}, after ${result.after[kind]}`);
+    }
+  } catch (err) { failures.push(`main/lowest-dead: ${err.stack}`); }
+  assert.deepEqual(failures, []);
 });

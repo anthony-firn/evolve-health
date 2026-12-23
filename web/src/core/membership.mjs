@@ -118,10 +118,10 @@ export async function checkMembership(doc, previous = null) {
   const authority = previous || doc;
   const signer = memberOf(authority, doc.signer);
   if (!signer || (signer.role !== 'owner' && !(signer.role === 'manager' && await hasValidCert(authority, signer)))) return 'signer cannot change members';
-  // Only the owner moves the home node, and a move records its version (`homeMoved`), so that a document from
-  // before it never passes for one (Vault.syncMembership). A first `homeId` is not a move.
-  const moved = previous && (homeOf(doc) !== homeOf(previous) || doc.homeMoved !== previous.homeMoved || (previous.homeId !== undefined && doc.homeId !== previous.homeId));
-  if (moved && signer.role !== 'owner') return 'only the owner can change the home node';
+  // Only the owner moves the home node or names it by id, and a move records its version (`homeMoved`), so that a
+  // document from before it never passes for one (Vault.syncMembership).
+  const moved = previous && (homeOf(doc) !== homeOf(previous) || doc.homeMoved !== previous.homeMoved);
+  if ((moved || (previous && doc.homeId !== previous.homeId)) && signer.role !== 'owner') return 'only the owner can change the home node';
   if (moved && doc.home !== undefined && !((doc.homeMoved ?? 0) > (previous.homeMoved ?? 0))) return 'home moved back';
   // Seen for the first time (a newcomer): a later version may be signed by a manager, whose
   // authority is the owner's certificate checked above. Version 1 always comes from the owner.

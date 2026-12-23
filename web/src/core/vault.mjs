@@ -96,14 +96,15 @@ function unpinned(id, entry, doc, { local = false } = {}) {
   if (doc.epoch < (entry.epoch || 0)) return 'older epoch';
   return null;
 }
-/** Raise the pins to `doc`, which its home node holds, and note that node (loadNewSpaces); true if anything changed. */
+/** Raise the pins to `doc`, which its home node holds, with its `home` and `homeMoved` (homeDocument); true if anything changed. */
 function pin(entry, doc) {
-  const before = `${entry.owner}|${entry.version}|${entry.epoch}|${entry.home}`;
+  const text = () => `${entry.owner}|${entry.version}|${entry.epoch}|${entry.home}|${entry.homeMoved}`;
+  const before = text();
   entry.owner ||= doc.owner;
-  if (doc.version >= (entry.version || 0)) { if (homeOf(doc)) entry.home = homeOf(doc); else delete entry.home; }
+  if (doc.version >= (entry.version || 0)) for (const k of ['home', 'homeMoved']) { if (doc[k] !== undefined) entry[k] = doc[k]; else delete entry[k]; }
   entry.version = Math.max(entry.version || 0, doc.version);
   entry.epoch = Math.max(entry.epoch || 0, doc.epoch);
-  return `${entry.owner}|${entry.version}|${entry.epoch}|${entry.home}` !== before;
+  return text() !== before;
 }
 
 /** kemCache entries are per account and node list: another profile's nodes may answer differently. */
@@ -423,6 +424,7 @@ export class Vault {
     const set = new Set(this.keyring.nodes);
     for (const s of this.spaces.values()) for (const n of s.membership.nodes || []) set.add(n);
     for (const p of this.keyring.pending || []) for (const n of p.nodes) set.add(n);
+    for (const [id, e] of Object.entries(this.keyring.spaces)) if (!e.removed && !this.spaces.has(id)) for (const n of e.nodes || []) set.add(n); // not open here yet
     return [...set];
   }
 
@@ -516,28 +518,56 @@ export class Vault {
     const refused = new Map();
     for (const [id, entry] of Object.entries(this.keyring.spaces)) {
       if (entry.removed || this.spaces.has(id)) continue;
-      // Taken only from its home node: the one the keyring names, else one of this account's nodes that the
-      // document names. Other nodes only point to it; while it does not answer, the profile waits.
-      let waiting = null;
-      for (const url of new Set([entry.home, ...(entry.nodes || []), ...this.keyring.nodes].filter(Boolean))) {
-        try {
-          const { membership } = await this.client(url).request('GET', `/v1/spaces/${id}`, { session: this.session });
-          const problem = unpinned(id, entry, membership) || await checkMembership(membership, null);
-          if (problem) { refused.set(url, `This node sent a membership document for a profile that this account refused (${problem})`); continue; }
-          const home = entry.home ?? homeOf(membership);
-          if (url !== home || homeOf(membership) !== home) { waiting ||= [url, home]; continue; }
-          waiting = null;
-          await takeKeys(entry, null, membership); // another device of this account may hold more than one key for an epoch
-          pin(entry, membership);
-          await this.adoptSpace(id, membership, entry.keys);
-          adopted = true;
-          break;
-        } catch { /* try the next node */ }
-      }
-      if (waiting) refused.set(waiting[0], `A profile on this node waits for its home node (${waiting[1]}) to answer before it opens here`);
+      const known = new Set([entry.home, ...(entry.nodes || []), ...this.keyring.nodes].filter(Boolean));
+      const { membership, problem } = await this.homeDocument(id, entry, known);
+      if (!membership || this.spaces.has(id)) { if (problem) refused.set(...problem); continue; } // or opened meanwhile (syncAccount)
+      try {
+        await takeKeys(entry, null, membership); // another device of this account may hold more than one key for an epoch
+        pin(entry, membership);
+        await this.adoptSpace(id, membership, entry.keys);
+        adopted = true;
+      } catch { /* again at the next sync */ }
     }
     if (adopted) await this.persistKeyring();
     return refused;
+  }
+
+  /**
+   * What a device without the profile takes: only a document its home node serves. The keyring's `home` is
+   * trusted; a document elsewhere only points to its home node, which is asked even when unlisted. It is followed
+   * when it names the keyring's home or one of `urls` (with no home in the keyring), or when it moves the home
+   * since the pins (higher version and `homeMoved`) and comes from the keyring's home or is the owner's. Each step
+   * must follow from the one before. A document without `home` (from before it) may come from any node it lists.
+   * `accept(doc)`: false to pass over it. Returns { membership } or { problem: [url, text] }.
+   */
+  async homeDocument(id, entry, urls, accept = async () => true) {
+    const got = new Map();
+    const get = (url) => { // a home node this account does not use yet learns the account first
+      if (!got.has(url)) got.set(url, (urls.has(url) ? Promise.resolve() : this.syncAccount(url))
+        .then(() => this.client(url).request('GET', `/v1/spaces/${id}`, { session: this.session })).then((r) => r.membership, () => null));
+      return got.get(url);
+    };
+    const homeAt = (doc, url) => doc.home ?? ((doc.nodes || []).includes(url) ? url : homeOf(doc));
+    let problem = null;
+    for (const url of urls) {
+      let doc = await get(url);
+      if (!doc) continue;
+      const bad = unpinned(id, entry, doc) || await checkMembership(doc, null);
+      if (bad) { problem ||= [url, `This node sent a membership document for a profile that this account refused (${bad})`]; continue; }
+      const trusted = doc.home === undefined ? entry.home === undefined && homeAt(doc, url) === url
+        : url === entry.home || doc.home === entry.home || (entry.home === undefined && urls.has(doc.home))
+          || (doc.signer === doc.owner && doc.version > (entry.version || 0) && (doc.homeMoved || 0) > (entry.homeMoved || 0));
+      if (!trusted) { problem ||= [url, `A profile on this node names a home node this device cannot confirm yet (${doc.home})`]; continue; }
+      let at = url;
+      for (let hop = 0; doc && at !== homeAt(doc, at) && hop < 3; hop++) {
+        const home = homeAt(doc, at), next = await get(home);
+        const stop = !next ? `A profile on this node waits for its home node (${home}) to answer before it opens here`
+          : next.sig !== doc.sig && (unpinned(id, entry, next) || await checkMembership(next, doc)) && `The home node (${home}) of a profile on this node holds a membership document this device cannot follow`;
+        if (stop) { problem = [url, stop]; doc = null; } else [doc, at] = [next, home];
+      }
+      if (doc && at === homeAt(doc, at) && await accept(doc)) return { membership: doc };
+    }
+    return { problem };
   }
 
   async adoptSpace(id, membership, keys) {
@@ -608,11 +638,17 @@ export class Vault {
     } catch (err) {
       // A refusal from a node is not proof of removal (it may be lying or out of date): it is reported as
       // a sync problem. Access ends only with a newer signed membership document that leaves this account out.
-      if (err instanceof NodeError && err.status === 404 && space.canManage()) return copy();
-      throw err;
+      if (!(err instanceof NodeError && err.status === 404 && space.canManage())) throw err;
+      // A home node that lost everything has a new id: the owner's device names it again, so it takes no copies.
+      const homeId = url === homeOf(space.membership) && space.membership.homeId !== undefined && await this.nodeId(url);
+      if (homeId && homeId !== space.membership.homeId) {
+        if (space.membership.owner !== this.session.acct) throw new Error('The profile’s home node lost its data (it has a new id): the owner’s device sets it up again');
+        return this.updateMembership(space, (doc) => ({ ...doc, homeId }));
+      }
+      return copy();
     }
     const local = space.membership;
-    const home = url === homeOf(local);
+    const fromHome = url === homeOf(local), home = fromHome || local.home === undefined; // before `home`, any node
     if (remote.version > local.version) {
       const problem = unpinned(id, this.keyring.spaces[id], remote) || await checkMembership(remote, local);
       // An app from before hybrid wrapping wrote a v1 grant through a node from before 0.3.0, after the upgrade: the
@@ -631,8 +667,11 @@ export class Vault {
       if (!home && !((remote.homeMoved || 0) > (local.homeMoved || 0))) return; // elsewhere only a later move of the home node
       await this.applyMembership(space, remote);
     } else if (remote.version < local.version) {
+      if (fromHome && local.homeId !== undefined && local.owner !== this.session.acct) {
+        throw new Error('The profile’s home node holds an older membership document (restored from a backup?): the owner’s device brings it up to date');
+      }
       await copy();
-    } else if (remote.sig !== local.sig && home) {
+    } else if (remote.sig !== local.sig && fromHome) {
       const problem = unpinned(id, this.keyring.spaces[id], remote) || (remote.owner !== local.owner && 'owner changed')
         || (local.grantsV === GRANTS_V && remote.grantsV !== GRANTS_V && 'hybrid grants undone') || await checkMembership(remote, null);
       if (problem) throw new Error(`The home node holds another membership document of the same version, which this device refused (${problem})`);
@@ -759,7 +798,7 @@ export class Vault {
     if (!next.nodes?.length) { delete next.home; delete next.homeId; } else {
       if (next.home === undefined) next.home = homeOf(space.membership) ?? homeOf(next); // written down, so adding a node never moves it
       if (next.home !== homeOf(space.membership)) { next.homeMoved = next.version; delete next.homeId; } // see checkMembership
-      next.homeId ??= await this.nodeId(next.home); // how the home node knows itself (it takes no copies)
+      if (next.homeId === undefined && next.owner === this.session.acct) next.homeId = await this.nodeId(next.home); // how it knows itself
       if (next.homeId === undefined) delete next.homeId;
     }
     // Viewers listed before write windows existed keep the window they had: up to the last change.
@@ -1113,23 +1152,18 @@ export class Vault {
   async syncPending(url) {
     for (const p of [...(this.keyring.pending || [])]) {
       if (!p.nodes.includes(url) || this.spaces.has(p.space)) continue;
-      let membership;
-      try {
-        ({ membership } = await this.client(url).request('GET', `/v1/spaces/${p.space}`, { session: this.session }));
-      } catch (err) {
-        if (err instanceof NodeError && (err.status === 403 || err.status === 404)) continue;
-        throw err;
-      }
-      // The person who invited us must hold the keys named in the invite and be allowed to add people.
-      const inviter = memberOf(membership, p.inviter);
-      if (membership?.space !== p.space || await checkMembership(membership, null) || membership.owner !== p.owner || !inviter
-        || inviter.signPub !== p.inviterSign || inviter.boxPub !== p.inviterBox || ROLES[inviter.role] < ROLES.manager) {
-        throw new Error('The shared profile does not match the invite');
-      }
-      if (homeOf(membership) !== url) continue; // taken from its home node only (loadNewSpaces)
-      const granted = await this.openMyGrant(membership);
+      let granted = null;
+      const { membership, problem } = await this.homeDocument(p.space, { owner: p.owner }, new Set([url, ...p.nodes]), async (doc) => {
+        // The person who invited us must hold the keys named in the invite and be allowed to add people.
+        const inviter = memberOf(doc, p.inviter);
+        if (!inviter || inviter.signPub !== p.inviterSign || inviter.boxPub !== p.inviterBox || ROLES[inviter.role] < ROLES.manager) {
+          throw new Error('The shared profile does not match the invite');
+        }
+        granted = memberOf(doc, this.session.acct) && await this.openMyGrant(doc);
+        return Boolean(granted);
+      });
+      if (!membership || this.spaces.has(p.space)) { if (problem) throw new Error(problem[1]); continue; }
       const me = memberOf(membership, this.session.acct);
-      if (!granted || !me) continue;
       const entry = { role: me.role, owner: p.owner, kind: membership.kind, nodes: membership.nodes, addedAt: Date.now() };
       pin(entry, membership);
       const { keys } = await takeKeys(entry, granted, membership);
