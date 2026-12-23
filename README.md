@@ -176,7 +176,9 @@ on Linux x86-64; other hosts have not been tried).
   only on top of the document it holds (a stale base, a skipped version, an old app, copies), a device that
   missed a removal unable to undo it, versions a lying node cannot freeze, a device without the current key
   changing no grants; with two nodes, the home node deciding simultaneous rotations, a lost answer retried,
-  changes taken only from the home node, a one-node profile whose node is gone getting a new home and removing
+  changes taken only from the home node, copies the home node refuses and copies that cannot jump far ahead, a
+  new device that waits for the home node instead of taking another node's document, a home move a stale device
+  cannot undo, a one-node profile whose node is gone getting a new home and removing
   someone, and a removal made on the old home during the move offered again without its records reaching
   the person removed.
 - `tests/crypto.test.mjs`: ML-KEM-1024 against NIST ACVP known answers (`tests/mlkem1024-acvp.json`) in the

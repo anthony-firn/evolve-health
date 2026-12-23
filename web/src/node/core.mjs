@@ -6,7 +6,7 @@
 // receives a passphrase, a Secret Key or a profile key. Anyone can run one; people can use several.
 import { b64url, fromB64url, fromUtf8, utf8, randomId } from '../lib/bytes.mjs';
 import { sha256, verify, accountIdFor } from '../lib/crypto.mjs';
-import { checkMembership, kemPubOk, ROLES } from './../core/membership.mjs';
+import { checkMembership, homeOf, kemPubOk, ROLES } from './../core/membership.mjs';
 
 export const NODE_VERSION = '0.3.0';
 const ID = /^[A-Za-z0-9_-]{16,64}$/;
@@ -19,6 +19,7 @@ const DAY = 86400000;
 // Every profile is charged at least this much for its membership document, so the document can grow
 // (removing someone rewraps keys for everyone left) without hitting the quota.
 const MEMBERSHIP_RESERVE = 16 * 1024;
+const COPY_AHEAD = 64; // the most versions a copy may skip, unless the owner's and with a new key (a home move)
 // Charged per stored operation on top of its envelope: the sequence number and the id index written with it.
 const OP_OVERHEAD = 128;
 
@@ -88,7 +89,7 @@ export class StorageNode {
     const [, area, id, sub, item] = parts;
     const ctx = { method, path: url.pathname + url.search, headers, body, url };
 
-    if (area === 'info' && method === 'GET') return json(200, this.info());
+    if (area === 'info' && method === 'GET') return json(200, await this.info());
     if (area === 'accounts' && id) {
       checkId(id);
       if (!sub && method === 'PUT') return this.putAccount(ctx, id);
@@ -120,10 +121,21 @@ export class StorageNode {
     throw new HttpError(404, 'Not found');
   }
 
-  info() {
+  /** This node's id, made at random once: a membership document names its home node by it (`homeId`). */
+  id() {
+    return (this.idMade ??= (async () => {
+      const kept = await this.kv.getJSON('node/id');
+      if (kept?.id) return kept.id;
+      const id = randomId(16);
+      await this.kv.putJSON('node/id', { id });
+      return id;
+    })());
+  }
+
+  async info() {
     const c = this.config;
     return {
-      software: 'evolve-health-node', version: NODE_VERSION, name: c.name, registration: c.registration,
+      software: 'evolve-health-node', version: NODE_VERSION, id: await this.id(), name: c.name, registration: c.registration,
       // share-pin: checks the PIN of hosted shares and deletes them after maxPinTries wrong tries.
       // hybrid-box: stores accounts' ML-KEM keys and hybrid (X25519 + ML-KEM-1024) inbox messages.
       features: ['share-pin', 'hybrid-box'],
@@ -277,9 +289,19 @@ export class StorageNode {
       // here; otherwise 409, and the device loads this one. `copy`: a document the home node took, passed on. Neither:
       // an app from before 0.3.0, which may change only profiles that no newer app has changed.
       const base = ctx.url.searchParams.get('base');
+      const copy = base === null && ctx.url.searchParams.has('copy');
       if (held && base !== null && base !== held.sig) throw new HttpError(409, 'Membership rejected: built on an older document');
-      if (held && base === null && !ctx.url.searchParams.has('copy') && (held.home !== undefined || held.grantsV !== undefined)) {
+      if (held && base === null && !copy && (held.home !== undefined || held.grantsV !== undefined)) {
         throw new HttpError(422, 'Membership rejected: update Evolve Health to change this profile');
+      }
+      // The home node takes no copies, except the owner's move of the home away from it. Elsewhere, a copy that
+      // skips versions must be the owner's, and one far ahead also needs a new key, as a home move has.
+      if (held && copy) {
+        const owners = doc.signer === doc.owner;
+        const refused = (homeOf(doc) === homeOf(held) && await this.isHome(held) && 'the home node takes changes, not copies')
+          || (doc.version > held.version + 1 && !owners && 'only the owner’s copies may skip versions')
+          || (doc.version > held.version + COPY_AHEAD && !(owners && doc.epoch > held.epoch) && 'too far ahead');
+        if (refused) throw new HttpError(422, `Membership rejected: ${refused}`);
       }
       const problem = (held && base !== null && doc.version !== held.version + 1 && 'not the next version') || await checkMembership(doc, held || null);
       // 409 only when another change got there first (try again on top of it); a rule the document breaks is 422.
@@ -293,6 +315,12 @@ export class StorageNode {
       await this.kv.putJSON(`space/${space}`, { membership: doc, seq: rec?.seq || 0, bytes: (rec?.bytes || 0) + grow, docBytes, createdAt: rec?.createdAt || this.now() });
       return json(rec ? 200 : 201, { ok: true, version: doc.version });
     });
+  }
+
+  /** True when `doc` names this node as its home: by `homeId`, else by the configured public address. */
+  async isHome(doc) {
+    if (doc.homeId !== undefined) return doc.homeId === await this.id();
+    return Boolean(this.config.publicUrl) && homeOf(doc) === this.config.publicUrl;
   }
 
   /** Owner only: erase a profile's membership, operations and file chunks from this node. */

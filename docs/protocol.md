@@ -38,9 +38,9 @@ rotated or revoked yet: `kemSig` has no expiry, and the oldest key stays the pub
 The FIPS 203 encapsulation key check is: 1,568 bytes, and each 12-bit coefficient encoded in the first
 1,536 bytes is below q = 3329 (ByteEncode12(ByteDecode12(ek)) = ek). Clients run it on every `kemPub` they
 read (entries, invite replies, keys published on nodes) and nodes on every `kemPub` they store.
-For each profile it also pins `owner` and the highest membership `version` and `epoch` a node has held:
-raised only for a document fetched from a node or accepted by one, never for a change no node has
-accepted, so a new device can always open what the nodes hold. A document from a node for another
+For each profile it also pins `owner` and the highest membership `version` and `epoch` a node has held,
+and the `home` node of that version: raised only for a document its home node served or accepted, never
+for a change no node has accepted, so a new device can always open what the nodes hold. A document from a node for another
 profile, another owner, or an older version or epoch than the pin is refused and reported as a sync
 problem; the copy stored on the device is compared by profile and owner only. Keyrings without
 `version` and `epoch` get them the next time a node confirms the document.
@@ -68,9 +68,9 @@ Operations dated more than 10 minutes ahead of the reader's clock are held back 
 ```
 { v: 1, space, kind, owner, version, epoch, nodes,
   grantsV?: 2, keyCheck?: "<epoch>." + base64url(SHA-256("EHkey1|" + space + "|" + epoch + "|" + key[epoch])),
-  home?: one of nodes,
-  members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, kemPub?, kemSig?, since, writeUntil? }],
-  former:  [{ acct, signPub, removed, writeUntil? }],
+  home?: one of nodes, homeId?: that node's id (GET /v1/info), homeMoved?: version of the last home move,
+  members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, kemPub?, kemSig?, since, addedIn?, writeUntil? }],
+  former:  [{ acct, signPub, removed, removedIn?, writeUntil? }],
   grants:  { acct: box(member, { space, keys: { epoch: key }, otherKeys?: { epoch: [key] } }, "grant|space|acct") },
   certs:   { managerAcct: Ed25519(owner, "EHmgr1|space|acct|signPub") },
   meta:    AES-GCM(key[epoch], { names }, "meta|space"),
@@ -87,7 +87,8 @@ message to update the app. `keyCheck` names the profile key of one epoch: set wh
 every key rotation, kept by every other change, and never for a later epoch than the document's. (An app from
 before `keyCheck` keeps it through its own rotation, where it then names an earlier epoch and says nothing.)
 `home` names the profile's home node and must be one of `nodes`; without it, the home node is the lowest node
-address in `nodes`. A version whose home node differs from the previous version's must be signed by the owner.
+address in `nodes`. A version whose home node, `homeId` (once set) or `homeMoved` differs from the previous
+version's must be signed by the owner, and must raise `homeMoved` (when either version has `home`).
 A first-seen document must be signed by the owner or by a manager holding an owner certificate (version 1
 always by the owner). `version` and `epoch` are whole numbers from 1 up to 2^53 - 1.
 
@@ -95,22 +96,28 @@ A change of any kind is the next version of the device's current document, sent 
 version it follows) with `?base=<sig of that document>`, and takes effect on the device only once the home node
 has accepted it; the device then copies it to the other nodes with `?copy=1`. A profile without nodes changes at
 once. The home node's 409 means it holds another document (another change won, or the device missed one): the
-device loads the home node's document. A 422 is a rule the document breaks. Devices write `home` down in the
-first change they make. Devices take a newer document only from the home node, and from any other node only one
-that moves the home node (signed by the owner). At the same version, a different document on the home node (two
-sides of a split an older app made) replaces the device's, after checking it as a first-seen document that does
-not lower its pins or drop `grantsV`. When the home node is gone for good, the owner adds another node as home
-with a key rotation that the new node accepts (the old home stays listed).
+device loads the home node's document. A 422 is a rule the document breaks. Devices write `home`, and `homeId`
+from the home node's `/v1/info`, down in the first change they make, and set `homeMoved` to the version that
+moves the home node. A node takes no copy when its stored document names it home (by `homeId`, else by its
+configured public address), unless the copy moves the home node away; a copy that skips versions must be signed
+by the owner, and one more than 64 versions ahead must also have a higher epoch. Devices take a newer document
+only from the home node, and from any other node only one with a higher `homeMoved`; a newer document there that
+they cannot follow is a sync problem. A device without the profile takes it only from its home node (the
+keyring's `home`, else one of the account's nodes that the document names) and waits while that node does not
+answer; an invite is accepted only from the home node too. At the same version, a different document on the home
+node (two sides of a split an older app made) replaces the device's, after checking it as a first-seen document
+that does not lower its pins or drop `grantsV`. When the home node is gone for good, the owner adds another node
+as home with a key rotation that the new node accepts (the old home stays listed).
 
 No profile key is dropped. A grant that brings another key for an epoch the device holds adds it to the entry's
 `otherKeys`, which only open records; for the document's epoch, the key the device writes with is the one
 `keyCheck` names, else the one its grant brings (with neither, it cannot write, approve, change roles or replace
 the key until it gets one), also after a keyring merge. An owner's or manager's device whose own grant lacks keys
-it holds (keys from both sides of a split) grants every member all of them, `otherKeys` included. Someone the
-device's previous document had in `former` whom a newer document lists again with an earlier `since` (a removal
-the other side of a split did not have) is kept in the keyring entry's `undone`: while the document lists them,
-the device puts no `otherKeys` in any grant, and the owner's or a manager's device asks whether to remove them
-again.
+it holds (keys from both sides of a split) grants every member all of them, `otherKeys` included. A removal in
+the device's previous document (`former`, with the version `removedIn`) of someone a newer document lists as
+added before that version (`addedIn`; a removal the other side of a split did not have) is kept in the keyring
+entry's `undone`: grants to that person carry no `otherKeys` until they are removed again or added again, and the
+owner's or a manager's device asks whether to remove them again.
 
 Clients accept an operation from a helper or above at any time, and from a viewer or former member only
 if its clock reading (milliseconds) is no later than their `writeUntil`: the changer's clock reading when
@@ -224,14 +231,14 @@ node, so another node holding the same account would accept it within that time.
 
 | Method and path | Who | |
 |---|---|---|
-| `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, name, registration, features, limits }`; `features` lists `share-pin` from 0.2.0, and clients publish a share with a PIN only to nodes that list it; `hybrid-box` from 0.3.0, and clients send invite replies only through nodes that list it |
+| `GET /v1/info` | anyone | `{ software: "evolve-health-node", version, id, name, registration, features, limits }`; `id`: made at random when the node first answers, from 0.3.0; `features` lists `share-pin` from 0.2.0, and clients publish a share with a PIN only to nodes that list it; `hybrid-box` from 0.3.0, and clients send invite replies only through nodes that list it |
 | `PUT /v1/accounts/:acct` | the account | register or update `{ signPub, boxPub, kemPub?, kemSig?, authHash, kdf, header }` (keys and authHash 43 characters; `kemPub` 2,091 characters passing the FIPS 203 check and `kemSig` 86, given together as text, the signature not checked by the node; kdf Argon2id parameters); header version must increase; a request without `kemPub` keeps the stored one |
 | `GET /v1/accounts/:acct/public` | anyone | public keys: `signPub`, `boxPub`, and `kemPub` with `kemSig` once the account has published them |
 | `GET /v1/accounts/:acct/header` | `Bearer nodeAuth` or the account | sealed keyring with the account's public keys (`kemPub` and `kemSig` too), for signing in on a new device |
 | `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares; refused (409) while it owns profiles on the node |
 | `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (`e` 43 characters, `k` 2,091) or v1 `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
-| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership. `?base=<sig>`: a change, taken only as the next version of the stored document whose `sig` it names (409 otherwise); `?copy=1`: a copy, taken when newer (409 when not). Neither: from an app before 0.3.0, refused (422) once the stored document has `home` or `grantsV`. 422 with the rule when the document breaks one; the stored document sent again is answered 200 |
+| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership. `?base=<sig>`: a change, taken only as the next version of the stored document whose `sig` it names (409 otherwise); `?copy=1`: a copy, taken when newer (409 when not), never where the stored document names this node home unless it moves the home away, skipping versions only if the owner's, and more than 64 ahead only if the owner's with a higher epoch (422). Neither: from an app before 0.3.0, refused (422) once the stored document has `home` or `grantsV`. 422 with the rule when the document breaks one; the stored document sent again is answered 200 |
 | `GET /v1/spaces/:space` | members and former members | membership and sequence number (former members, so their devices can verify a removal) |
 | `DELETE /v1/spaces/:space` | owner | erase the profile from the node |
 | `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership; failures are skipped and counted (`{ added, rejected, seq }`) |

@@ -193,11 +193,12 @@ export function main(args = process.argv.slice(2)) {
       'allow-origin': { type: 'string', default: env.EH_ALLOW_ORIGIN || '*' },
       log: { type: 'boolean', default: env.EH_LOG === '1' },
       'trust-proxy': { type: 'boolean', default: env.EH_TRUST_PROXY === '1' },
+      'public-url': { type: 'string', default: env.EH_PUBLIC_URL || '' }, // how apps address this node
       help: { type: 'boolean', short: 'h' },
     },
   });
   if (values.help) {
-    console.log('Usage: node node/server.mjs [--port 8787] [--host 127.0.0.1] [--data DIR] [--app web] [--registration open|code --code SECRET] [--quota-mb 2048] [--inflight-mb 256] [--trust-proxy] [--log]');
+    console.log('Usage: node node/server.mjs [--port 8787] [--host 127.0.0.1] [--data DIR] [--app web] [--registration open|code --code SECRET] [--quota-mb 2048] [--inflight-mb 256] [--public-url URL] [--trust-proxy] [--log]');
     return;
   }
   if (!['open', 'code'].includes(values.registration)) throw new Error('--registration must be open or code');
@@ -208,7 +209,7 @@ export function main(args = process.argv.slice(2)) {
   if (!(Number(values['inflight-mb']) >= leastInflightMb)) throw new Error(`--inflight-mb must be at least ${leastInflightMb}: one client address may hold a quarter of it, and a quarter must fit the largest upload, a ${DEFAULT_CONFIG.maxShareBytes / MiB} MiB share`);
   const server = createServer({
     dataDir: values.data, app: values.app || null, allowOrigin: values['allow-origin'], log: values.log, trustProxy: values['trust-proxy'],
-    name: values.name, registration: values.registration, registrationCodes: values.code,
+    name: values.name, registration: values.registration, registrationCodes: values.code, publicUrl: values['public-url'] ? new URL(values['public-url']).origin : undefined,
     quotaBytes: Number(values['quota-mb']) * 1024 * 1024, inflightBytes: Number(values['inflight-mb']) * 1024 * 1024,
   });
   server.listen(Number(values.port), values.host, () => {
