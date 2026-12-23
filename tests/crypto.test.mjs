@@ -2,9 +2,13 @@
 // Each check pairs a round trip with the ways it must fail: wrong key, wrong context, changed bytes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aesKey, seal, open, DecryptError, pad, unpad, generateSigning, importSigner, sign, verify, generateBox, importBoxKey, boxFor, unbox } from '../web/src/lib/crypto.mjs';
+import { readFile } from 'node:fs/promises';
+import { aesKey, seal, open, DecryptError, pad, unpad, generateSigning, importSigner, sign, verify, generateBox, importBoxKey, boxFor, unbox, sha256 } from '../web/src/lib/crypto.mjs';
+import { MLKEM, mlkemKeyPair, mlkemEncapsulate, mlkemDecapsulate } from '../web/src/lib/mlkem.mjs';
 import { createAccount, unlock } from '../web/src/core/account.mjs';
-import { b64url, fromB64url, utf8, fromUtf8, randomBytes } from '../web/src/lib/bytes.mjs';
+import { b64url, fromB64url, utf8, fromUtf8, randomBytes, hex } from '../web/src/lib/bytes.mjs';
+
+const unhex = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
 
 test('AES-256-GCM: round trip; the key, the context and every byte are checked', async () => {
   const key = await aesKey(randomBytes(32));
@@ -31,6 +35,34 @@ test('padding: sizes fall into buckets, round trip, and a forged length is refus
   const forged = pad(utf8('x'));
   new DataView(forged.buffer).setUint32(0, forged.length - 3); // one past the largest valid length
   assert.throws(() => unpad(forged), /Invalid padding/);
+});
+
+test('ML-KEM-1024 in the WebAssembly module matches NIST ACVP known answers', async () => {
+  const v = JSON.parse(await readFile(new URL('./mlkem1024-acvp.json', import.meta.url), 'utf8'));
+  const digest = async (bytes) => hex(await sha256(bytes));
+  for (const t of v.keyGen) {
+    const { publicKey, privateKey } = await mlkemKeyPair(unhex(t.d + t.z));
+    assert.equal(await digest(publicKey), t.ekSha256, `keyGen ${t.tcId}: ek`);
+    assert.equal(await digest(privateKey), t.dkSha256, `keyGen ${t.tcId}: dk`);
+  }
+  for (const t of v.encapsulation) {
+    const { ciphertext, sharedSecret } = await mlkemEncapsulate(unhex(t.ek), unhex(t.m));
+    assert.equal(await digest(ciphertext), t.cSha256, `encapsulation ${t.tcId}: c`);
+    assert.equal(hex(sharedSecret), t.k.toLowerCase(), `encapsulation ${t.tcId}: k`);
+  }
+  for (const t of v.decapsulation) { // valid ciphertexts, and modified ones that give the implicit-rejection secret
+    assert.equal(hex(await mlkemDecapsulate(unhex(t.dk), unhex(t.c))), t.k.toLowerCase(), `decapsulation ${t.tcId} (${t.reason})`);
+  }
+  for (const t of v.encapsulationKeyCheck) {
+    const run = mlkemEncapsulate(unhex(t.ek));
+    if (t.testPassed) await run; else await assert.rejects(run, /Invalid ML-KEM-1024 public key/, `${t.tcId} (${t.reason})`);
+  }
+  for (const t of v.decapsulationKeyCheck) {
+    const run = mlkemDecapsulate(unhex(t.dk), new Uint8Array(MLKEM.ciphertext));
+    if (t.testPassed) await run; else await assert.rejects(run, /Invalid ML-KEM-1024 private key/, `${t.tcId} (${t.reason})`);
+  }
+  assert.equal(v.keyGen.length + v.encapsulation.length + v.decapsulation.length + v.encapsulationKeyCheck.length + v.decapsulationKeyCheck.length, 47);
+  await assert.rejects(mlkemKeyPair(new Uint8Array(63)), /must be 64 bytes/);
 });
 
 test('X25519 key wrapping opens only for the recipient and only in the same context', async () => {

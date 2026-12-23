@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rebuild web/src/lib/argon2.wasm from crates/argon2-wasm, after the RFC 9106 vector test.
+# Rebuild web/src/lib/argon2.wasm (Argon2id and ML-KEM-1024) from crates/argon2-wasm, after its Rust tests.
 # Usage: tools/build_wasm.sh [output]   (default: web/src/lib/argon2.wasm)
 #
 # The output is reproducible, so anyone can check the committed module: only the Rust toolchain

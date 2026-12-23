@@ -47,22 +47,25 @@ test('the 5-try PIN limit is described as a promise of the node, not of the link
   }
 });
 
-test('the served app carries an exact copy of NOTICE, which holds the notices for the QR encoder and the Argon2 module', async () => {
+test('the served app carries an exact copy of NOTICE, which holds the notices for the QR encoder and the Argon2 and ML-KEM module', async () => {
   const read = (file) => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
   const notice = await read('NOTICE');
   assert.equal(await read('web/NOTICE.txt'), notice);
   assert.match(notice, /Copyright \(c\) Project Nayuki/);
   assert.match(notice, /Permission is hereby granted/);
   // Every locked crate is named with its version, except the module itself, cpufeatures (x86 only)
-  // and its libc (aarch64 and loongarch64 only), and version_check, which runs at build time only.
+  // and its libc (aarch64 and loongarch64 only), version_check, which runs at build time only, and the
+  // crates no build compiles, which are vendored as their manifest alone (THIRD_PARTY.json).
   const skip = ['evolve-health-argon2', 'cpufeatures', 'libc', 'version_check'];
+  const manifestOnly = new Set(JSON.parse(await read('THIRD_PARTY.json')).items.filter((r) => r.vendored === 'manifest only').map((r) => `${r.name} ${r.version}`));
   const crates = [...(await read('crates/argon2-wasm/Cargo.lock')).matchAll(/name = "([^"]+)"\nversion = "([^"]+)"/g)]
-    .filter(([, name]) => !skip.includes(name)).map(([, name, version]) => `${name} ${version}`);
-  assert.equal(crates.length, 11, `Cargo.lock lists ${crates.length} crates to credit (${crates.join(', ')}): update NOTICE, web/NOTICE.txt and this count, and check each licence file`);
+    .filter(([, name]) => !skip.includes(name)).map(([, name, version]) => `${name} ${version}`).filter((c) => !manifestOnly.has(c));
+  assert.equal(crates.length, 19, `Cargo.lock lists ${crates.length} crates to credit (${crates.join(', ')}): update NOTICE, web/NOTICE.txt and this count, and check each licence file`);
   for (const file of ['NOTICE', 'web/NOTICE.txt']) {
     const text = await read(file);
     for (const crate of crates) assert.ok(text.includes(crate), `${file}: ${crate}`);
     assert.match(text, /Copyright \(c\) 2021-2024 The RustCrypto Project Developers/, file);
+    assert.match(text, /Apache License 2\.0, for the libcrux crates \(Copyright CE Labs/, file);
     assert.match(text, /used here under the MIT License/, file);
     assert.match(text, /Copyright \(c\) 2016-2024 Isis Agora Lovecruft\. All rights reserved\./, file);
     assert.match(text, /Redistribution and use in source and binary forms/, file);

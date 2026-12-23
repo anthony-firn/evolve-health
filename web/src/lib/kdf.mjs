@@ -1,5 +1,6 @@
 // Argon2id key stretching. In the browser the WebAssembly runs in a short-lived worker so the page
 // stays responsive and the 64 MiB work area is released afterwards; under Node it runs inline.
+// The same module (crates/argon2-wasm) also holds ML-KEM-1024, used by mlkem.mjs.
 import { scriptURL } from './tt.mjs';
 
 export const ACCOUNT_KDF = Object.freeze({ alg: 'argon2id', m: 65536, t: 3, p: 1 });
@@ -7,14 +8,15 @@ export const PIN_KDF = Object.freeze({ alg: 'argon2id', m: 19456, t: 2, p: 1 });
 const WASM_URL = new URL('./argon2.wasm', import.meta.url);
 
 let modulePromise;
-async function wasmModule() {
+/** The compiled module, loaded once per page or worker. */
+export async function wasmModule() {
   modulePromise ??= (async () => {
     if (globalThis.process?.versions?.node && WASM_URL.protocol === 'file:') {
       const { readFile } = await import('node:fs/promises');
       return WebAssembly.compile(await readFile(WASM_URL));
     }
     const res = await fetch(WASM_URL);
-    if (!res.ok) throw new Error(`Could not load the key-stretching engine (${res.status})`);
+    if (!res.ok) throw new Error(`Could not load the encryption engine (${res.status})`);
     return WebAssembly.compile(await res.arrayBuffer());
   })();
   return modulePromise;

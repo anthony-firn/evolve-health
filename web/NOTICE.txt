@@ -2,30 +2,45 @@ Evolve Health
 Copyright 2026 Anthony Firn
 
 web/src/lib/argon2.wasm is compiled from crates/argon2-wasm. It is built from the RustCrypto
-`argon2` crate and the crates it depends on (versions as locked in crates/argon2-wasm/Cargo.lock)
-and from the Rust standard library, including its WebAssembly memory allocator, dlmalloc:
+`argon2` crate, the libcrux `libcrux-ml-kem` crate and the crates they depend on (versions as locked
+in crates/argon2-wasm/Cargo.lock) and from the Rust standard library, including its WebAssembly memory
+allocator, dlmalloc:
 
-  argon2 0.5.3           MIT OR Apache-2.0
-  base64ct 1.8.3         Apache-2.0 OR MIT
-  blake2 0.10.6          MIT OR Apache-2.0
-  block-buffer 0.10.4    MIT OR Apache-2.0
-  crypto-common 0.1.7    MIT OR Apache-2.0
-  digest 0.10.7          MIT OR Apache-2.0
-  generic-array 0.14.7   MIT
-  password-hash 0.5.0    MIT OR Apache-2.0
-  rand_core 0.6.4        MIT OR Apache-2.0
-  subtle 2.6.1           BSD-3-Clause
-  typenum 1.20.1         MIT OR Apache-2.0
-  Rust standard library  MIT OR Apache-2.0
-  dlmalloc               MIT OR Apache-2.0
+  argon2 0.5.3                MIT OR Apache-2.0
+  base64ct 1.8.3              Apache-2.0 OR MIT
+  blake2 0.10.6               MIT OR Apache-2.0
+  block-buffer 0.10.4         MIT OR Apache-2.0
+  crypto-common 0.1.7         MIT OR Apache-2.0
+  digest 0.10.7               MIT OR Apache-2.0
+  generic-array 0.14.7        MIT
+  libcrux-intrinsics 0.0.11   Apache-2.0
+  libcrux-ml-kem 0.0.13       Apache-2.0
+  libcrux-platform 0.0.5      Apache-2.0
+  libcrux-secrets 0.0.9       Apache-2.0
+  libcrux-sha3 0.0.13         Apache-2.0
+  libcrux-traits 0.0.11       Apache-2.0
+  password-hash 0.5.0         MIT OR Apache-2.0
+  rand 0.10.5                 MIT OR Apache-2.0
+  rand_core 0.6.4             MIT OR Apache-2.0
+  rand_core 0.10.1            MIT OR Apache-2.0
+  subtle 2.6.1                BSD-3-Clause
+  typenum 1.20.1              MIT OR Apache-2.0
+  Rust standard library       MIT OR Apache-2.0
+  dlmalloc                    MIT OR Apache-2.0
 
 The source of these crates is in crates/argon2-wasm/vendor, unchanged from crates.io and each with its own
-licence files, together with three crates that are not part of the module (cpufeatures, libc and
-version_check, MIT OR Apache-2.0, used only on the build machine or not at all); THIRD_PARTY.json lists them.
+licence files where its package has them, together with three crates that are not part of the module
+(cpufeatures, libc and version_check, MIT OR Apache-2.0, used only on the build machine or not at all).
+Crates that Cargo.lock names but no build compiles (they serve libcrux's verification and testing
+configurations and features that are off) are kept as their Cargo.toml alone. THIRD_PARTY.json lists them all.
 
 Where a crate is offered under MIT OR Apache-2.0, it is used here under the MIT License.
 
-MIT License, for every crate above except subtle:
+Apache License 2.0, for the libcrux crates (Copyright CE Labs, https://github.com/celabshq/libcrux). Their
+crates.io packages carry no licence or NOTICE file; the licence text is the one in this project's LICENSE
+file, also at https://www.apache.org/licenses/LICENSE-2.0.
+
+MIT License, for every other crate above except subtle:
 
   argon2                 Copyright (c) 2021-2024 The RustCrypto Project Developers
   base64ct               Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
@@ -37,7 +52,7 @@ MIT License, for every crate above except subtle:
   digest                 Copyright (c) 2017 Artyom Pavlov
   generic-array          Copyright (c) 2015 Bartłomiej Kamiński
   password-hash          Copyright (c) 2020-2023 RustCrypto Developers
-  rand_core              Copyright 2018 Developers of the Rand project
+  rand, rand_core        Copyright 2018 Developers of the Rand project
                          Copyright (c) 2014 The Rust Project Developers
   typenum                Copyright (c) 2014 Paho Lurie-Gregg
   Rust standard library  Copyright The Rust Project Developers (see https://thanks.rust-lang.org)

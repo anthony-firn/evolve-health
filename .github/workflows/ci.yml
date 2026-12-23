@@ -32,7 +32,7 @@ jobs:
       - run: npm test
 
   wasm:
-    name: Argon2id crate and WebAssembly build
+    name: Argon2id and ML-KEM crate and WebAssembly build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -47,7 +47,7 @@ jobs:
       - name: The vendored crates are the crates.io packages pinned in Cargo.lock, file for file
         run: python3 tools/check_vendor.py --registry
       # No cache: every run builds from scratch, so a restored target directory never stands in for a rebuild.
-      - name: Rust tests (RFC 9106 vector), then build the module offline with tools/build_wasm.sh
+      - name: Rust tests (RFC 9106 vector, ML-KEM round trip), then build the module offline with tools/build_wasm.sh
         id: build
         run: tools/build_wasm.sh "$RUNNER_TEMP/argon2.wasm"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -74,7 +74,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           node-version: 22
-      - name: Run the crypto tests against this build
+      - name: Run the crypto tests (Argon2id vector, ML-KEM ACVP known answers) against this build
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           cp "$RUNNER_TEMP/argon2.wasm" web/src/lib/argon2.wasm
