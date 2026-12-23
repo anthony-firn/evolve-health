@@ -45,15 +45,23 @@ export const V1_GRANT_AFTER_UPGRADE = 'grant from before hybrid wrapping: update
 
 /**
  * `keyCheck` in a membership document, "<epoch>.<fingerprint>": a public fingerprint of one epoch's profile key,
- * set when the profile is made and at every key rotation, so clients and nodes can refuse a document that changes
- * the key without a new epoch (two devices that each made a key for the same epoch). Reveals nothing about the
- * 256-bit key. An app from before keyCheck keeps the field through its own rotation, so one naming an earlier
- * epoch than the document's says nothing about the current key.
+ * set when the profile is made and at every key rotation. Where a device holds more than one key for the
+ * document's epoch (two devices that each made one, on nodes that split), it names the one to write with.
+ * Reveals nothing about the 256-bit key. An app from before keyCheck keeps the field through its own rotation,
+ * so one naming an earlier epoch than the document's says nothing about the current key.
  */
 export const epochKeyCheck = async (space, epoch, key) => `${epoch}.${b64url(await sha256(utf8(`EHkey1|${space}|${epoch}|${key}`)))}`;
 /** True when `doc.keyCheck` is for the document's current epoch. */
 export const keyCheckCurrent = (doc) => typeof doc?.keyCheck === 'string' && Number(doc.keyCheck.split('.')[0]) === doc.epoch;
 const KEY_CHECK = /^[1-9][0-9]{0,15}\.[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The profile's home node: the one node whose acceptance makes a membership change take effect, so two devices
+ * reaching different nodes cannot both change it (Vault.publishOrThrow). Named by `home` in the document (set
+ * when the profile is made, changed only by the owner); for documents without it, the lowest node address, which
+ * every device works out the same way.
+ */
+export const homeOf = (doc) => doc?.home ?? [...(doc?.nodes || [])].sort()[0] ?? null;
 
 export const memberOf = (doc, acct) => doc?.members?.find((m) => m.acct === acct) || null;
 export const roleOf = (doc, acct) => memberOf(doc, acct)?.role || null;
@@ -68,7 +76,7 @@ export async function signMembership(session, doc) {
 
 export async function newMembership(session, space, kind, nodes = []) {
   return signMembership(session, {
-    v: 1, space, kind, owner: session.acct, version: 1, epoch: 1, nodes, grantsV: GRANTS_V,
+    v: 1, space, kind, owner: session.acct, version: 1, epoch: 1, nodes, ...(nodes.length ? { home: nodes[0] } : {}), grantsV: GRANTS_V,
     members: [{ acct: session.acct, role: 'owner', signPub: session.signPub, boxPub: session.boxPub, kemPub: session.kemPub, kemSig: session.kemSig, since: Date.now() }],
     former: [], grants: {}, certs: {}, meta: null,
   });
@@ -97,17 +105,17 @@ export async function checkMembership(doc, previous = null) {
   for (const m of doc.members.filter((x) => x.role === 'manager')) if (!await hasValidCert(doc, m)) return 'manager not certified by owner';
   if (doc.grantsV !== undefined && doc.grantsV !== GRANTS_V) return 'malformed';
   if (doc.keyCheck !== undefined && !(typeof doc.keyCheck === 'string' && KEY_CHECK.test(doc.keyCheck) && Number(doc.keyCheck.split('.')[0]) <= doc.epoch)) return 'malformed';
+  if (doc.home !== undefined && !(typeof doc.home === 'string' && Array.isArray(doc.nodes) && doc.nodes.includes(doc.home))) return 'malformed';
   if (previous) {
     if (previous.space !== doc.space || previous.owner !== doc.owner) return 'ownership changed';
     if (doc.version <= previous.version) return 'not newer';
     if (doc.epoch < previous.epoch) return 'epoch went backwards';
     if (previous.grantsV === GRANTS_V && doc.grantsV !== GRANTS_V) return 'hybrid grants undone: update Evolve Health to change this profile';
-    if (previous.keyCheck !== undefined && doc.keyCheck === undefined) return 'malformed';
-    if (keyCheckCurrent(previous) && doc.epoch === previous.epoch && doc.keyCheck !== previous.keyCheck) return 'profile key changed without a new epoch';
   }
   const authority = previous || doc;
   const signer = memberOf(authority, doc.signer);
   if (!signer || (signer.role !== 'owner' && !(signer.role === 'manager' && await hasValidCert(authority, signer)))) return 'signer cannot change members';
+  if (previous && homeOf(doc) !== homeOf(previous) && signer.role !== 'owner') return 'only the owner can change the home node';
   // Seen for the first time (a newcomer): a later version may be signed by a manager, whose
   // authority is the owner's certificate checked above. Version 1 always comes from the owner.
   if (!previous && doc.version === 1 && doc.signer !== doc.owner) return 'first version must come from the owner';
@@ -129,19 +137,26 @@ export async function certifyManager(session, doc, member) {
 
 const grantContext = (space, acct) => `grant|${space}|${acct}`;
 
-/** Wrap every epoch key of this profile for one member (hybrid, v2). The member needs an ML-KEM key. */
-export async function grantFor(space, member, keys) {
-  return boxFor(member, utf8(JSON.stringify({ space, keys })), grantContext(space, member.acct));
+/**
+ * Wrap every epoch key of this profile for one member (hybrid, v2). The member needs an ML-KEM key. `otherKeys`
+ * ({ epoch: [key] }): further keys for an epoch, from both sides of a split, so records sealed with them open.
+ */
+export async function grantFor(space, member, keys, otherKeys = {}) {
+  const more = Object.keys(otherKeys).length ? { otherKeys } : {};
+  return boxFor(member, utf8(JSON.stringify({ space, keys, ...more })), grantContext(space, member.acct));
 }
 
-/** This account's keys from its grant: hybrid (v2), or X25519 alone (v1) from before hybrid wrapping. */
+const keyText = (k) => typeof k === 'string' && /^[A-Za-z0-9_-]{43}$/.test(k);
+/** This account's keys from its grant, `{ keys, otherKeys }`: hybrid (v2), or X25519 alone (v1) from before hybrid wrapping. */
 export async function openGrant(session, doc) {
   const box = doc.grants?.[session.acct];
   if (!box) return null;
   if (doc.grantsV === GRANTS_V && box.v !== 2) throw new Error('A grant from before hybrid wrapping in a profile that has none');
   const grant = JSON.parse(fromUtf8(await unbox(session, box, grantContext(doc.space, session.acct))));
   if (grant.space !== doc.space) throw new Error('Grant is for a different profile');
-  return grant.keys;
+  const otherKeys = {};
+  for (const [epoch, list] of Object.entries(grant.otherKeys || {})) if (Array.isArray(list)) otherKeys[epoch] = list.filter(keyText);
+  return { keys: grant.keys, otherKeys };
 }
 
 /**
@@ -151,9 +166,9 @@ export async function openGrant(session, doc) {
  * manager's device grants them the rest once they publish a usable one (Vault.catchUpGrants). No grant is
  * ever written in v1 again.
  */
-export async function regrant(doc, keys, actor, { self = false } = {}) {
+export async function regrant(doc, keys, actor, { self = false, otherKeys = {} } = {}) {
   const grants = {};
-  for (const m of doc.members) if ((self || m.acct !== actor) && kemPubOk(m.kemPub)) grants[m.acct] = await grantFor(doc.space, m, keys);
+  for (const m of doc.members) if ((self || m.acct !== actor) && kemPubOk(m.kemPub)) grants[m.acct] = await grantFor(doc.space, m, keys, otherKeys);
   return grants;
 }
 

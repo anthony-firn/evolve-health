@@ -160,7 +160,8 @@ export function mergeKeyrings(a, b) {
     const mine = out.spaces[id];
     if (!mine) { out.spaces[id] = structuredClone(entry); continue; }
     const ours = a.spaces[id], theirs = b.spaces[id];
-    const keys = { ...theirs.keys, ...ours.keys };
+    const keys = { ...ours.keys }; // theirs only for epochs this device has no key for, and never one it set aside
+    for (const [epoch, key] of Object.entries(theirs.keys || {})) if (!Object.hasOwn(keys, epoch) && !(ours.otherKeys?.[epoch] || []).includes(key)) keys[epoch] = key;
     const others = {};
     const keep = (epoch, key) => { if (key !== keys[epoch]) others[epoch] = [...new Set([...(others[epoch] || []), key])]; };
     for (const e of [ours, theirs]) {

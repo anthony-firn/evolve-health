@@ -147,15 +147,25 @@ Locking drops it; text copies are released, not zeroed.
 - A member whose app has no usable ML-KEM key (none yet, or a published one that fails the FIPS 203 check)
   gets no grant when the key is rotated, and cannot read records written after it until their app
   publishes one and an owner's or manager's device adds their grant.
-- Membership changes and key rotations take effect once one node accepts them; when none does, nothing
-  changes on the device, so changing who has access needs a node to be reachable (records do not). Every
-  membership document names its current profile key by a public fingerprint, and clients and nodes refuse a
-  document that changes the key without a new epoch, so two devices that each made a key for one epoch can
-  never replace one with the other: a device keeps every profile key it has held. A profile on several nodes
-  can still fork when two devices change it at the same moment and each is accepted by a different node:
-  devices then settle on the document of the profile's first node, records written under a key the other
-  devices did not take stay readable only on the devices that hold it, and a document that conflicts with a
-  key a device holds is shown as a sync problem.
+- Each profile has one home node, named in its signed membership document (the first node when it was made;
+  only the owner can change it). A membership change or key rotation takes effect only once the home node
+  accepts it, and is then copied to the other nodes, so two devices that reach different nodes cannot both
+  change the profile. The cost: while the home node is down, changes to who has access wait (records still
+  sync through the other nodes). If it is gone for good, the owner can move the home to another listed node
+  without it; that move replaces the profile key, and the old home stays listed so it gets the move as soon as
+  it answers. If the old home accepts a change from a device that has not seen the move before it gets the
+  move, that change stays on the old home until the owner's next change replaces it there too, and the device
+  that made it says its change was replaced.
+- The home node decides which of two simultaneous changes wins, and can refuse or delay changes, or hold back
+  the newest one; when an earlier version split a profile (each side's change accepted by a different node),
+  it is also the one whose side the others settle on. It cannot forge or alter a membership document, add
+  anyone, or read anything, like any other node.
+- A device never drops a profile key. Where it holds two for one epoch (the two sides of a split made by an
+  earlier version, which heals: devices settle on the home node's side, and an owner's or manager's device
+  that holds keys from the other side grants them to everyone), both open records, and the document's public
+  fingerprint of its current key decides which one writes. A change on the side that did not win is undone,
+  and the device that made it says so; a removal undone this way gives the person back access, including to
+  records written on that side since, until they are removed again.
 - Storage is isolated per origin: serve the app from an origin no other app uses.
 - No time-delayed emergency access yet.
 - No independent audit by a third party, and no fuzzing beyond the tests in `tests/`.

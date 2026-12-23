@@ -153,6 +153,7 @@ export function bindVault() {
   app.vault.on((what) => {
     if (what === 'request') toast('Someone accepted an invite and is waiting for your approval');
     if (what === 'joined') toast('Access granted: a shared profile was added');
+    if (what === 'replaced') toast(app.vault.replacedNotice, 'error');
     scheduleRender();
   });
 }

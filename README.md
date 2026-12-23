@@ -170,9 +170,11 @@ on Linux x86-64; other hosts have not been tried).
   check) caught up later without holding up removals, a new key used only once a node took it, a member's
   other key replacing the one in their entry at most once a day; a device that loses a race with the key
   upgrade taking the winner's document with every record still readable, membership changes no node took
-  changing nothing (with why), same-version documents settling on the first node's, profile keys never
-  replaced (key fingerprints, grants, keyring merges), the ML-KEM key recovered on restore and kit sign-in,
-  and a v1 grant written through an old node after the upgrade replaced at once.
+  changing nothing (with why), same-version documents settling on the home node's, profile keys never
+  dropped (grants bringing another key, keyring merges), the ML-KEM key recovered on restore and kit sign-in,
+  a v1 grant written through an old node after the upgrade replaced at once; with two nodes, the home node
+  deciding simultaneous rotations, a split from an earlier version healing with every record readable, a lost
+  answer retried, and moving the home node (owner only, and with a new key when it is gone).
 - `tests/crypto.test.mjs`: ML-KEM-1024 against NIST ACVP known answers (`tests/mlkem1024-acvp.json`) in the
   WebAssembly build, and the public key check that runs without it; hybrid key wrapping, v1 key wrapping, AES-256-GCM and Ed25519 reject a wrong key, a wrong
   context or any changed byte, and hybrid boxes reject a removed, replaced or swapped half and v1 boxes relabelled

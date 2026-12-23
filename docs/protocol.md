@@ -68,9 +68,10 @@ Operations dated more than 10 minutes ahead of the reader's clock are held back 
 ```
 { v: 1, space, kind, owner, version, epoch, nodes,
   grantsV?: 2, keyCheck?: "<epoch>." + base64url(SHA-256("EHkey1|" + space + "|" + epoch + "|" + key[epoch])),
+  home?: one of nodes,
   members: [{ acct, role: owner|manager|contributor|viewer, signPub, boxPub, kemPub?, kemSig?, since, writeUntil? }],
   former:  [{ acct, signPub, removed, writeUntil? }],
-  grants:  { acct: box(member, { space, keys: { epoch: key } }, "grant|space|acct") },
+  grants:  { acct: box(member, { space, keys: { epoch: key }, otherKeys?: { epoch: [key] } }, "grant|space|acct") },
   certs:   { managerAcct: Ed25519(owner, "EHmgr1|space|acct|signPub") },
   meta:    AES-GCM(key[epoch], { names }, "meta|space"),
   signer, updatedAt, sig }
@@ -83,21 +84,28 @@ check and comes with a `kemSig` that verifies under that member's `signPub`, and
 2. With `grantsV: 2` every grant must be v2, and once a version has it every later one must too, so an
 app from before hybrid wrapping (which keeps fields it does not know) gets its change refused with a
 message to update the app. `keyCheck` names the profile key of one epoch: set when the profile is made and at
-every key rotation, kept by every other change. Once a version's `keyCheck` is for its own epoch, a later
-version with the same epoch must keep it unchanged, and none may drop it or name a later epoch than its own,
-so two devices that each made a key for one epoch cannot replace one with the other. (An app from before
-`keyCheck` keeps it through its own rotation, where it then names an earlier epoch and says nothing.) A
-first-seen document must be signed by the owner or by a manager holding an owner certificate (version 1
+every key rotation, kept by every other change, and never for a later epoch than the document's. (An app from
+before `keyCheck` keeps it through its own rotation, where it then names an earlier epoch and says nothing.)
+`home` names the profile's home node and must be one of `nodes`; without it, the home node is the lowest node
+address in `nodes`. A version whose home node differs from the previous version's must be signed by the owner.
+A first-seen document must be signed by the owner or by a manager holding an owner certificate (version 1
 always by the owner).
 
-Clients also refuse a document whose grant brings another key for an epoch they already hold, or whose
-current `keyCheck` does not match the key they hold for that epoch, and report it as a sync problem. A
-change of any kind is used on the changing device only once a node has accepted it (a profile without
-nodes: at once); a node's 409 means another change won, and the device loads the node's document. A
-device holding a document of the same version as a node's but different (a change made where no node took
-it, by an app from before this rule) takes the one on the profile's first node, after checking it as a
-first-seen document that does not lower its pins or drop `grantsV`; keys it made for epochs that document
-does not use are kept in `otherKeys`.
+A change of any kind takes effect on the changing device only once the home node (that of the version it
+follows) has accepted it, after which the device copies it to the other nodes; a profile without nodes changes
+at once. The home node's 409 (not newer) means another change won: the device loads the home node's document. A
+422 is a rule the document breaks. Devices write `home` down in the first change they make. When the home node
+is gone, the owner can name another listed node home with a key rotation that the new home accepts. A device
+holding a document of the same version as the home node's but different (two sides of a split made by an
+earlier version) takes the home node's, after checking it as a first-seen document that does not lower its pins
+or drop `grantsV`. A device that sees a validly signed document it cannot follow gives its next change a higher
+version than that one.
+
+No profile key is dropped. A grant that brings another key for an epoch the device holds adds it to the
+entry's `otherKeys`, which only open records; for the document's epoch, the key the device writes with is the
+one `keyCheck` names, else the one its grant brings (with neither, it cannot write until it gets one). An owner's
+or manager's device whose own grant lacks keys it holds (keys from both sides of a split) grants every member
+all of them, `otherKeys` included.
 
 Clients accept an operation from a helper or above at any time, and from a viewer or former member only
 if its clock reading (milliseconds) is no later than their `writeUntil`: the changer's clock reading when
@@ -218,7 +226,7 @@ node, so another node holding the same account would accept it within that time.
 | `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares; refused (409) while it owns profiles on the node |
 | `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (`e` 43 characters, `k` 2,091) or v1 `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
-| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership |
+| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership; 409 when the stored version is not older, 422 with the rule when the document breaks one |
 | `GET /v1/spaces/:space` | members and former members | membership and sequence number (former members, so their devices can verify a removal) |
 | `DELETE /v1/spaces/:space` | owner | erase the profile from the node |
 | `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership; failures are skipped and counted (`{ added, rejected, seq }`) |

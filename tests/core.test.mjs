@@ -9,7 +9,7 @@ import { aesKey, seal, sign, pad, boxFor, unbox, generateKem } from '../web/src/
 import { Vault, MembershipError } from '../web/src/core/vault.mjs';
 import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount, mergeKeyrings, adoptKeyring } from '../web/src/core/account.mjs';
 import { newMembership, signMembership, checkMembership, newEpochKey, memberOf, validKem, kemText, hasV1Grants, epochKeyCheck, keyCheckCurrent,
-  needsKeyUpgrade, grantFor } from '../web/src/core/membership.mjs';
+  needsKeyUpgrade, grantFor, homeOf } from '../web/src/core/membership.mjs';
 import { legacyBoxFor, legacyGrant, legacyProfile, makeV1Account } from './legacy-v1.mjs';
 import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
@@ -24,7 +24,7 @@ let server, url, dir;
 
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), 'eh-node-'));
-  server = createServer({ dataDir: dir });
+  server = createServer({ dataDir: dir, rateLimit: 1e6 }); // these tests make many devices sync from one address
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   url = `http://127.0.0.1:${server.address().port}`;
 });
@@ -948,7 +948,7 @@ test('a new profile key is used only once a node has taken it, so two devices re
     const c = real(u);
     return { request: (method, ...rest) => (method === 'PUT' ? Promise.reject(new Error('offline')) : c.request(method, ...rest)), info: () => c.info() };
   };
-  await assert.rejects(phone.removeMember(profile, helper.session.acct), /No answer from the sync node, so nothing changed here/);
+  await assert.rejects(phone.removeMember(profile, helper.session.acct), /No answer from the profile’s home sync node, so nothing changed here/);
   assert.deepEqual(state(phone, profile), before);
   assert.ok(memberOf(profile.membership, helper.session.acct));
   phone.client = real;
@@ -1072,37 +1072,40 @@ test('a device that loses a race with the automatic key upgrade takes the winner
   phone.lock(); laptop.lock(); helper.lock();
 });
 
-test('a document that changes the profile key without a new epoch is refused by clients and nodes; a device never replaces a key it uses', async () => {
+test('a grant that brings another key for an epoch a device holds is taken: both keys open records, and the key fingerprint decides which writes', async () => {
   const { owner, profile, helper } = await sharedProfile('Mae', 'Ned');
   const { membership: doc } = profile;
   assert.ok(keyCheckCurrent(doc), 'new profiles carry a fingerprint of their key');
-  assert.equal(doc.keyCheck, await epochKeyCheck(profile.id, doc.epoch, profile.rawKeys[doc.epoch]));
-  const next = (change) => signMembership(owner.session, { ...structuredClone(doc), version: doc.version + 1, ...change });
+  const e = doc.epoch;
+  const original = profile.rawKeys[e];
+  assert.equal(doc.keyCheck, await epochKeyCheck(profile.id, e, original));
   const otherKey = newEpochKey();
-
-  // Another key for the same epoch: refused.
-  const forked = await next({ keyCheck: await epochKeyCheck(profile.id, doc.epoch, otherKey) });
-  assert.equal(await checkMembership(forked, doc), 'profile key changed without a new epoch');
-  await assert.rejects(owner.client(url).request('PUT', `/v1/spaces/${profile.id}`, { session: owner.session, body: forked }), /profile key changed without a new epoch/);
-  assert.equal(await checkMembership(await next({ keyCheck: undefined }), doc), 'malformed', 'nor can the fingerprint be dropped');
+  const check = (key) => epochKeyCheck(profile.id, e, key);
   // An app from before the fingerprint keeps the field through its own rotation: allowed, and it names no current key.
-  const oldApp = await next({ epoch: doc.epoch + 1 });
+  const next = (n, change) => signMembership(owner.session, { ...structuredClone(doc), version: doc.version + n, ...change });
+  const oldApp = await next(1, { epoch: e + 1 });
   assert.equal(await checkMembership(oldApp, doc), null);
   assert.equal(keyCheckCurrent(oldApp), false);
-  assert.equal(await checkMembership(await next({ keyCheck: `${doc.epoch + 1}.${doc.keyCheck.split('.')[1]}` }), doc), 'malformed', 'never for a later epoch');
+  assert.equal(await checkMembership(await next(1, { keyCheck: `${e + 1}.${doc.keyCheck.split('.')[1]}` }), doc), 'malformed', 'never for a later epoch');
+  assert.equal(await checkMembership(await next(1, { keyCheck: await check(otherKey) }), doc), null, 'another key for the epoch is no rule break: devices keep both');
 
-  // A device refuses a document whose grant brings another key for an epoch it uses, or whose fingerprint names another key.
   const onHelper = helper.space(profile.id);
-  const keys = { ...onHelper.rawKeys };
   const member = memberOf(doc, helper.session.acct);
-  const { keyCheck, ...noCheck } = structuredClone(doc);
-  const regranted = await signMembership(owner.session, { ...noCheck, version: doc.version + 1,
-    grants: { ...doc.grants, [member.acct]: await grantFor(profile.id, member, { ...keys, [doc.epoch]: otherKey }) } });
-  await assert.rejects(helper.applyMembership(onHelper, regranted), /different key for a profile key this device already uses/);
-  await assert.rejects(helper.applyMembership(onHelper, forked), /profile key other than the one this device uses/);
-  assert.deepEqual(onHelper.rawKeys, keys);
-  assert.equal(onHelper.membership.sig, doc.sig);
-  assert.equal(onHelper.list('allergy')[0]?.data.substance, 'Sulfa');
+  const withGrant = async (n, keyCheck) => next(n, { keyCheck, grants: { ...doc.grants, [member.acct]: await grantFor(profile.id, member, { ...profile.rawKeys, [e]: otherKey }) } });
+  await helper.applyMembership(onHelper, await withGrant(1, doc.keyCheck));
+  assert.equal(onHelper.rawKeys[e], original, 'the fingerprint names the key held: it keeps writing with it');
+  assert.deepEqual(onHelper.otherKeys[e], [otherKey], 'and keeps the other for reading');
+  await helper.applyMembership(onHelper, await withGrant(2, await check(otherKey)));
+  assert.equal(onHelper.rawKeys[e], otherKey, 'the fingerprint names the other key: it writes with that one');
+  assert.deepEqual(onHelper.otherKeys[e], [original]);
+  await helper.applyMembership(onHelper, await withGrant(3, await check(newEpochKey())));
+  assert.equal(onHelper.rawKeys[e], undefined, 'a key it does not have: nothing to write with');
+  assert.deepEqual([...onHelper.otherKeys[e]].sort(), [original, otherKey].sort(), 'and nothing dropped');
+  await assert.rejects(onHelper.put('note', { title: 'x' }), /does not have the profile’s current key yet/);
+  const acct = helper.session.acct;
+  helper.lock();
+  await helper.unlock(acct, passphraseOf('Ned'));
+  assert.equal(helper.space(profile.id).list('allergy')[0]?.data.substance, 'Sulfa', 'records sealed with the first key still open');
   owner.lock(); helper.lock();
 });
 
@@ -1114,6 +1117,10 @@ test('merging keyrings never replaces a profile key: this device’s stays in us
   assert.deepEqual(mergeKeyrings(b, a).spaces.s.keys, { 1: 'k1', 2: 'kB' });
   assert.deepEqual(mergeKeyrings(b, a).spaces.s.otherKeys, { 1: ['k0'], 2: ['kA'] });
   assert.equal(mergeKeyrings(a, structuredClone(a)).spaces.s.otherKeys, undefined);
+  // This device set both keys aside (the document names a third it does not have yet): the other device's is not promoted.
+  const asideHere = { updatedAt: 3, spaces: { s: { keys: { 1: 'k1' }, otherKeys: { 2: ['kA', 'kB'] }, version: 4, epoch: 2 } }, invites: {}, nodes: [] };
+  assert.equal(mergeKeyrings(asideHere, b).spaces.s.keys[2], undefined);
+  assert.deepEqual(mergeKeyrings(asideHere, b).spaces.s.otherKeys[2], ['kA', 'kB']);
 
   const vault = await account('Oli');
   const profile = await vault.createProfile({ kind: 'person', name: 'Oli' });
@@ -1134,11 +1141,18 @@ test('a membership change no node took leaves nothing changed, and says why', as
   const failPut = (err) => { owner.client = (u) => { const c = real(u); return { request: (m, ...rest) => (m === 'PUT' ? Promise.reject(err) : c.request(m, ...rest)), info: () => c.info() }; }; };
   const unchanged = () => { assert.equal(profile.membership.sig, before.sig); assert.deepEqual(profile.rawKeys, before.keys); };
   failPut(new Error('offline'));
-  await assert.rejects(owner.changeRole(profile, helper.session.acct, 'viewer'), (err) => err instanceof MembershipError && err.reason === 'unreachable' && /No answer from the sync node/.test(err.message));
+  await assert.rejects(owner.changeRole(profile, helper.session.acct, 'viewer'), (err) => err instanceof MembershipError && err.reason === 'unreachable' && /No answer from the profile’s home sync node/.test(err.message));
   unchanged();
   failPut(new NodeError(403, 'Not a member with that access'));
-  await assert.rejects(owner.removeMember(profile, helper.session.acct), /The sync node refused the change, so nothing changed \(Not a member with that access\)/);
+  await assert.rejects(owner.removeMember(profile, helper.session.acct), /home sync node refused the change, so nothing changed \(Not a member with that access\)/);
   unchanged();
+  // The account's node list changes only when every profile could follow.
+  await assert.rejects(owner.removeNode(url), /refused the change/);
+  assert.deepEqual(owner.keyring.nodes, [url], 'still in use');
+  const nowhere = 'http://127.0.0.1:9';
+  owner.client = (u) => (u === nowhere ? { info: async () => ({ software: 'evolve-health-node' }), request: () => Promise.reject(new Error('offline')) } : real(u));
+  await assert.rejects(owner.addNode(nowhere), /offline/);
+  assert.deepEqual(owner.keyring.nodes, [url], 'not added when the account could not register there');
   owner.client = real;
 
   // Another device changed it first: this one loads that change and changes nothing of its own.
@@ -1312,7 +1326,7 @@ test('a document of the same version that no node took gives way to the one on t
   await sync(phone);
   assert.equal(profile.membership.sig, onLaptop.membership.sig, 'the node’s document');
   assert.equal(memberOf(profile.membership, helper.session.acct).role, 'viewer');
-  assert.equal(profile.rawKeys[epoch], undefined, 'the forked key is no longer used for writing');
+  assert.equal(profile.epoch, epoch - 1, 'records are written under the node’s epoch, not the forked key');
   await profile.put('note', { title: 'after' });
   await sync(phone); await sync(helper);
   assert.ok(helper.space(profile.id).list('note').some((r) => r.data.title === 'after'));
@@ -1352,4 +1366,240 @@ test('signing in with the Emergency Kit notices a keyring that lost its ML-KEM k
     server2.close();
     await rm(dir2, { recursive: true, force: true });
   }
+});
+
+/** A second node for one test; `fn(url2)`. */
+async function withSecondNode(fn) {
+  const dir2 = await mkdtemp(join(tmpdir(), 'eh-node-'));
+  const server2 = createServer({ dataDir: dir2, rateLimit: 1e6 });
+  await new Promise((r) => server2.listen(0, '127.0.0.1', r));
+  try { await fn(`http://127.0.0.1:${server2.address().port}`); } finally {
+    server2.closeAllConnections();
+    server2.close();
+    await rm(dir2, { recursive: true, force: true });
+  }
+}
+
+/** Let `vault` reach only `urls` (all again with null). */
+function reach(vault, urls) {
+  vault.realClient ??= vault.client.bind(vault);
+  const real = vault.realClient;
+  const offline = { request: () => Promise.reject(new Error('offline')), info: () => Promise.reject(new Error('offline')) };
+  vault.client = urls ? (u) => (urls.includes(u) ? real(u) : offline) : real;
+}
+
+/** The commit rule before the home node (as baa780f had it): a change took effect once any one node took it. */
+function commitOnAnyNode(vault) {
+  vault.publishOrThrow = async (space, signed) => {
+    let taken = 0;
+    for (const u of signed.nodes || []) {
+      try { await vault.client(u).request('PUT', `/v1/spaces/${space.id}`, { session: vault.session, body: signed }); taken++; } catch { /* the next node */ }
+    }
+    if (signed.nodes?.length && !taken) throw new MembershipError('unreachable');
+    return taken > 0;
+  };
+  return () => { delete vault.publishOrThrow; };
+}
+
+const docAt = async (vault, node, id) => (await vault.client(node).request('GET', `/v1/spaces/${id}`, { session: vault.session })).membership;
+
+/** Invite `name` to `profile` on all its nodes as `role`, approve, and sync until they are in. */
+async function invite(owner, profile, name, role = 'contributor') {
+  const { code } = await owner.createInvite(profile, { role, label: name });
+  const member = await account(name);
+  await member.acceptInvite(code);
+  await owner.syncAll();
+  await owner.approveRequest(owner.requests().find((r) => r.acct === member.session.acct).id);
+  await owner.syncAll(); await member.syncAll(); await member.syncAll();
+  assert.ok(member.space(profile.id), `${name} joined`);
+  return member;
+}
+
+const titles = (s) => s.list('note').map((r) => r.data.title).sort();
+
+test('two devices rotating at once through different nodes: the home node takes one, nothing splits, and every record stays readable', async () => {
+  await withSecondNode(async (url2) => {
+    const phone = await account('Gil');
+    await phone.addNode(url2);
+    await phone.addNode(url);
+    const profile = await phone.createProfile({ kind: 'person', name: 'Gil' });
+    assert.equal(homeOf(profile.membership), url2, 'the first node is the home node');
+    await profile.put('allergy', { substance: 'Dust' });
+    await sync(phone);
+    const helper = await invite(phone, profile, 'Hob');
+    const laptop = await Vault.open({ memory: true });
+    await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url2])), passphraseOf('Gil'));
+    reach(laptop, [url2]); // the laptop reaches only the home node; the phone reaches both
+    await laptop.syncAll();
+    const onLaptop = laptop.space(profile.id);
+    const before = profile.membership;
+    assert.equal(onLaptop.membership.sig, before.sig);
+
+    // The phone's change reaches the home node just after the laptop's (and the other node would have taken it).
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const real = phone.client.bind(phone);
+    phone.client = (u) => { const c = real(u); return { request: async (m, path, o) => { if (m === 'PUT' && u === url2 && path === `/v1/spaces/${profile.id}`) await gate; return c.request(m, path, o); }, info: () => c.info() }; };
+    const results = await Promise.allSettled([laptop.rotateKeys(onLaptop).finally(release), phone.rotateKeys(profile)]);
+    phone.client = real;
+    assert.equal(results[0].status, 'fulfilled', 'the laptop’s rotation reached the home node first');
+    assert.equal(results[1].reason?.reason, 'conflict', 'the phone’s was refused there, so it changed nothing');
+    const won = onLaptop.membership;
+    const epoch = before.epoch + 1;
+    const winKey = onLaptop.rawKeys[epoch];
+    assert.equal(profile.membership.sig, won.sig, 'the phone loaded the winner');
+    assert.equal((await docAt(phone, url2, profile.id)).sig, won.sig);
+    assert.ok([before.sig, won.sig].includes((await docAt(phone, url, profile.id)).sig), 'the other node never took the phone’s');
+
+    await profile.put('note', { title: 'phone' });
+    await onLaptop.put('note', { title: 'laptop' });
+    await helper.space(profile.id).put('note', { title: 'helper' });
+    for (const v of [phone, laptop, helper, phone, laptop, helper]) await v.syncAll();
+    for (const [s, who] of [[profile, 'phone'], [onLaptop, 'laptop'], [helper.space(profile.id), 'helper']]) {
+      assert.equal(s.membership.sig, won.sig, who);
+      assert.equal(s.rawKeys[epoch], winKey, `one key for the epoch on the ${who}`);
+      assert.deepEqual(titles(s), ['helper', 'laptop', 'phone'], `every note reads on the ${who}`);
+      assert.equal(s.list('allergy')[0]?.data.substance, 'Dust');
+    }
+    phone.lock(); laptop.lock(); helper.lock();
+  });
+});
+
+test('a split an earlier version made heals: both sides settle on the home node’s, a replaced change is announced, and every record reads everywhere', async () => {
+  await withSecondNode(async (url2) => {
+    const owner = await account('Ida');
+    await owner.addNode(url);
+    await owner.addNode(url2);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Ida' });
+    await owner.setHome(profile, url2); // the home node is not the first one listed
+    assert.equal(homeOf(profile.membership), url2);
+    await profile.put('allergy', { substance: 'Mold' });
+    await sync(owner);
+    const manager = await invite(owner, profile, 'Mio', 'manager');
+    const helper = await invite(owner, profile, 'Ned');
+    const leaving = await invite(owner, profile, 'Xyl');
+    for (const v of [owner, manager, helper]) await v.syncAll();
+    const onManager = manager.space(profile.id), onHelper = helper.space(profile.id);
+    const epoch = profile.membership.epoch + 1;
+
+    // As baa780f could: the owner reaches only the first node and removes Xyl there; the manager, on the home node,
+    // replaces the key at the same time. Each change is taken by one node.
+    reach(owner, [url]); reach(manager, [url2]); reach(helper, [url2]);
+    const undo = commitOnAnyNode(owner);
+    await owner.removeMember(profile, leaving.session.acct);
+    undo();
+    await manager.rotateKeys(onManager);
+    const [atFirst, atHome] = [await docAt(owner, url, profile.id), await docAt(manager, url2, profile.id)];
+    assert.equal(atFirst.version, atHome.version);
+    assert.notEqual(atFirst.sig, atHome.sig, 'two sides of the same version');
+    const ownerKey = profile.rawKeys[epoch], homeKey = onManager.rawKeys[epoch];
+    assert.notEqual(ownerKey, homeKey);
+    await profile.put('note', { title: 'owner side' });
+    await onManager.put('note', { title: 'manager side' });
+    await owner.syncAll(); await manager.syncAll(); await helper.syncAll();
+    await onHelper.put('note', { title: 'helper on the manager side' });
+
+    // Everyone reaches both nodes again.
+    let replaced = null;
+    owner.on((what) => { if (what === 'replaced') replaced = owner.replacedNotice; });
+    for (const v of [owner, manager, helper]) reach(v, null);
+    for (const v of [owner, manager, helper, owner, manager, helper]) await v.syncAll();
+    const settled = profile.membership;
+    assert.equal((await docAt(owner, url, profile.id)).sig, settled.sig, 'both nodes hold one document');
+    assert.equal((await docAt(owner, url2, profile.id)).sig, settled.sig);
+    for (const [s, who] of [[profile, 'owner'], [onManager, 'manager'], [onHelper, 'helper']]) {
+      assert.equal(s.membership.sig, settled.sig, who);
+      assert.equal(s.rawKeys[epoch], homeKey, `the home node’s side writes with its key on the ${who}`);
+      assert.deepEqual(titles(s), ['helper on the manager side', 'manager side', 'owner side'], `every note reads on the ${who}`);
+      assert.equal(s.list('allergy')[0]?.data.substance, 'Mold');
+    }
+    assert.match(replaced || '', /Your change was replaced .*removing Xyl/, 'the owner is told the removal did not stay');
+    assert.ok(memberOf(settled, leaving.session.acct), 'so Xyl is still a member until removed again');
+    owner.lock(); manager.lock(); helper.lock(); leaving.lock();
+  });
+});
+
+test('a change whose answer was lost, tried again: the home node keeps the first, the device takes it, and nothing splits', async () => {
+  await withSecondNode(async (url2) => {
+    const phone = await account('Jo');
+    await phone.addNode(url);
+    await phone.addNode(url2);
+    const profile = await phone.createProfile({ kind: 'person', name: 'Jo' });
+    await profile.put('allergy', { substance: 'Wheat' });
+    await sync(phone);
+    const before = profile.membership;
+    // The home node takes the rotation but its answer is lost, and the other node cannot be reached.
+    const real = phone.client.bind(phone);
+    phone.client = (u) => { const c = real(u); return { request: async (m, path, o) => {
+      if (m !== 'PUT' || path !== `/v1/spaces/${profile.id}`) return c.request(m, path, o);
+      if (u === url2) throw new Error('offline');
+      await c.request(m, path, o);
+      throw new Error('connection reset');
+    }, info: () => c.info() }; };
+    await assert.rejects(phone.rotateKeys(profile), (err) => err.reason === 'unreachable');
+    assert.equal(profile.membership.sig, before.sig, 'nothing changed here');
+    phone.client = real;
+
+    // Tried again with both nodes reachable: the home node refuses it, holding the first.
+    await assert.rejects(phone.rotateKeys(profile), (err) => err.reason === 'conflict');
+    const atHome = await docAt(phone, url, profile.id);
+    assert.equal(profile.membership.sig, atHome.sig, 'the device took the change the home node kept');
+    assert.equal(profile.membership.epoch, before.epoch + 1);
+    assert.equal(await epochKeyCheck(profile.id, before.epoch + 1, profile.rawKeys[before.epoch + 1]), atHome.keyCheck, 'with its key, from its own grant');
+    await profile.put('note', { title: 'after' });
+    await sync(phone);
+    assert.equal((await docAt(phone, url2, profile.id)).sig, atHome.sig, 'the other node holds the same document');
+    const laptop = await Vault.open({ memory: true });
+    await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url2])), passphraseOf('Jo'));
+    await sync(laptop);
+    assert.deepEqual(titles(laptop.space(profile.id)), ['after']);
+    assert.equal(laptop.space(profile.id).list('allergy')[0]?.data.substance, 'Wheat');
+    phone.lock(); laptop.lock();
+  });
+});
+
+test('only the owner moves the home node; with the home node gone, the owner moves it with a new key, and a device still on the old home takes that instead of splitting', async () => {
+  await withSecondNode(async (url2) => {
+    const owner = await account('Kit');
+    await owner.addNode(url);
+    await owner.addNode(url2);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Kit' });
+    await sync(owner);
+    const manager = await invite(owner, profile, 'Lev', 'manager');
+    const onManager = manager.space(profile.id);
+    const moved = await signMembership(manager.session, { ...structuredClone(onManager.membership), version: onManager.membership.version + 1, home: url2 });
+    assert.equal(await checkMembership(moved, onManager.membership), 'only the owner can change the home node');
+    await assert.rejects(manager.client(url).request('PUT', `/v1/spaces/${profile.id}`, { session: manager.session, body: moved }),
+      (err) => err.status === 422 && /only the owner can change the home node/.test(err.message), 'a refusal, not "try again"');
+
+    const laptop = await Vault.open({ memory: true });
+    await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', owner.session.record, [url, url2])), passphraseOf('Kit'));
+    await sync(laptop);
+    laptop.lock(); // the laptop is put away with the current document
+
+    // The home node goes away: changes to who has access wait, until the owner moves the home node.
+    reach(owner, [url2]);
+    await assert.rejects(owner.changeRole(profile, manager.session.acct, 'viewer'), /No answer from the profile’s home sync node/);
+    const epoch = profile.membership.epoch;
+    await owner.setHome(profile, url2, { homeIsDown: true });
+    assert.equal(homeOf(profile.membership), url2);
+    assert.equal(profile.membership.epoch, epoch + 1, 'with a new profile key');
+    assert.ok(profile.membership.nodes.includes(url), 'the old home stays listed');
+
+    // It answers again: the owner's next sync gives it the move. The laptop, back with the old document, changes
+    // something through the old home, which refuses it: the laptop takes the move.
+    reach(owner, null);
+    await sync(owner);
+    await laptop.unlock(owner.session.acct, passphraseOf('Kit'));
+    clearTimeout(laptop.syncSoon);
+    const onLaptop = laptop.space(profile.id);
+    assert.equal(onLaptop.membership.epoch, epoch);
+    await assert.rejects(laptop.changeRole(onLaptop, manager.session.acct, 'viewer'), /Someone changed who has access at the same moment/);
+    assert.equal(onLaptop.membership.sig, profile.membership.sig);
+    assert.equal((await docAt(owner, url, profile.id)).sig, profile.membership.sig, 'no split');
+    await profile.put('note', { title: 'after the move' });
+    await sync(owner); await sync(manager);
+    assert.deepEqual(titles(onManager), ['after the move']);
+    owner.lock(); manager.lock(); laptop.lock();
+  });
 });

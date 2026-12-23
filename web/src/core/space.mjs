@@ -155,8 +155,10 @@ export class Space {
     const stored = JSON.parse(json).data;
     const bad = del ? null : readRecord(kind, stored).bad; // no device, this one included, could read it
     if (bad) throw new Error(`Not saved: ${unfit(kind, stored, bad)}.`);
+    const key = await this.key(this.epoch);
+    if (!key) throw new Error('Not saved: this device does not have the profile’s current key yet. It comes with the next sync of the owner’s or a manager’s device.');
     const env = { v: 1, space: this.id, id: randomId(16), epoch: this.epoch, author: this.session.acct };
-    env.c = b64url(await seal(await this.key(this.epoch), pad(utf8(json)), opAad(env)));
+    env.c = b64url(await seal(key, pad(utf8(json)), opAad(env)));
     env.sig = b64url(await sign(this.session.signer, opSigned(env)));
     await this.db.addOps(this.id, [env]);
     await this.ingest([env]);

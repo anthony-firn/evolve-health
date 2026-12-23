@@ -273,7 +273,8 @@ export class StorageNode {
       if (doc.signer !== auth.acct) throw new HttpError(403, 'Document must be signed by the uploader');
       const problem = await checkMembership(doc, rec?.membership || null);
       if (problem === 'not newer' && rec?.membership.sig === doc.sig) return json(200, { ok: true, version: doc.version });
-      if (problem) throw new HttpError(rec ? 409 : 400, `Membership rejected: ${problem}`);
+      // 409 only when another change got there first (try again on top of it); a rule the document breaks is 422.
+      if (problem) throw new HttpError(!rec ? 400 : problem === 'not newer' ? 409 : 422, `Membership rejected: ${problem}`);
       // Charged to the owner, at least MEMBERSHIP_RESERVE. Documents stored before this are charged from
       // their next change in size on.
       const docBytes = Math.max(ctx.body.length, MEMBERSHIP_RESERVE);
