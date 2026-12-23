@@ -98,22 +98,26 @@ has accepted it; the device then copies it to the other nodes with `?copy=1`. A 
 once. The home node's 409 means it holds another document (another change won, or the device missed one): the
 device loads the home node's document. A 422 is a rule the document breaks. Devices write `home`, and `homeId`
 from the home node's `/v1/info`, down in the first change they make, and set `homeMoved` to the version that moves
-the home node. Only the owner sets or changes `homeId`; when the home node answers 404 with another id (it lost
-its data), the owner's device writes the new id there as an ordinary change, and other devices report it instead
-of copying there. A node takes no copy when its stored document names it home (by `homeId`, else by its configured
-public address), unless the copy is the owner's (a home node restored from a backup catches up) or moves the home
-node away; a copy more than 64 versions ahead must be the owner's and have a higher epoch. Devices take a newer
-document only from the home node, and from any other node only one with a higher `homeMoved`; a newer document
-there that they cannot follow is a sync problem, as is, for a device that is not the owner's, a home node holding
-an older document than its own. A device without the profile takes it only from its home node: any node's document
-only points there, and is followed when it names the keyring's `home` (with none, one of the nodes asked), or when
-it is the owner's and newer than the keyring's pins in version and `homeMoved`. The home node is asked even when
-the account does not use it yet (it registers there first), each step must follow from the one before, and while
-the home node does not answer the sync problem names it. An invite is accepted the same way. A document without
-`home` (from before it) is taken from any node it lists. At the same version, a different document on the home
-node (two sides of a split an older app made) replaces the device's, after checking it as a first-seen document
-that does not lower its pins or drop `grantsV`. When the home node is gone for good, the owner adds another node
-as home with a key rotation that the new node accepts (the old home stays listed).
+the home node. A node that answers 401 "Unknown account" (it lost its data, or went back to a backup) is given the
+account again (`PUT /v1/accounts/:acct`), and the request is made once more. Only the owner sets or changes
+`homeId`. When the home node's id differs from the document's (its 404 and `/v1/info`, or the `node` field of `GET
+/v1/spaces/:space`), the owner is asked to confirm re-linking it: once registered there again, never to an id
+another of the profile's nodes reports, and at most once a day per profile, the owner's device writes the new id
+as an ordinary change. Other devices report it instead of copying there. A node takes no copy when its stored
+document names it home (by `homeId`, else by its configured public address), unless the copy is the owner's
+(however far ahead: a home node restored from a backup catches up) or moves the home node away; elsewhere a copy
+more than 64 versions ahead must be the owner's and have a higher epoch. Devices take a newer document only from
+the home node, and from any other node only one with a higher `homeMoved`; a newer document there that they cannot
+follow is a sync problem, as is, for a device that is not the owner's, a home node holding an older document than
+its own. A device without the profile takes it only from its home node: any node's document only points there, and
+is followed when it names the keyring's `home` (with none, one of the nodes asked), or when it is the owner's and
+newer than the keyring's pins in version and `homeMoved`. A node the device does not use is contacted only for the
+owner's move since the pins (and the account registers there), each step must follow from the one before, and
+while the home node does not answer the sync problem names it. An invite is accepted the same way. A document
+without `home` (from before it) is taken from any node it lists. At the same version, a different document on the
+home node (two sides of a split an older app made) replaces the device's, after checking it as a first-seen
+document that does not lower its pins or drop `grantsV`. When the home node is gone for good, the owner adds
+another node as home with a key rotation that the new node accepts (the old home stays listed).
 
 No profile key is dropped. A grant that brings another key for an epoch the device holds adds it to the entry's
 `otherKeys`, which only open records; for the document's epoch, the key the device writes with is the one
@@ -245,7 +249,7 @@ node, so another node holding the same account would accept it within that time.
 | `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (`e` 43 characters, `k` 2,091) or v1 `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
 | `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership. `?base=<sig>`: a change, taken only as the next version of the stored document whose `sig` it names (409 otherwise); `?copy=1`: a copy, taken when newer (409 when not), never where the stored document names this node home unless it moves the home away, skipping versions only if the owner's, and more than 64 ahead only if the owner's with a higher epoch (422). Neither: from an app before 0.3.0, refused (422) once the stored document has `home` or `grantsV`. 422 with the rule when the document breaks one; the stored document sent again is answered 200 |
-| `GET /v1/spaces/:space` | members and former members | membership and sequence number (former members, so their devices can verify a removal) |
+| `GET /v1/spaces/:space` | members and former members | membership, sequence number and the node's id (former members, so their devices can verify a removal) |
 | `DELETE /v1/spaces/:space` | owner | erase the profile from the node |
 | `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership; failures are skipped and counted (`{ added, rejected, seq }`) |
 | `GET /v1/spaces/:space/ops?after=n` | members | `{ ops, next, more }` in node order |

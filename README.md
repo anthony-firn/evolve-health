@@ -178,10 +178,11 @@ on Linux x86-64; other hosts have not been tried).
   changing no grants; with two nodes, the home node deciding simultaneous rotations, a lost answer retried,
   changes taken only from the home node, copies the home node refuses and copies that cannot jump far ahead, a
   table of every way a device gets a profile (a new device, one that missed changes, a restored backup, an
-  invitee) across home changes and a home node that is up, down, wiped or restored from a backup, a home move
-  a stale device cannot undo, a one-node profile whose node is gone getting a new home and removing someone,
-  and a removal made on the old home during the move offered again without its records reaching the person
-  removed.
+  invitee) across home changes and a home node that is up, down, wiped or restored from a backup, a home node
+  that lost its data (devices register there again, and the owner confirms re-linking it, never to another
+  node's id, at most once a day), a home move a stale device cannot undo, a one-node profile whose node is
+  gone getting a new home and removing someone, and a removal made on the old home during the move offered
+  again without its records reaching the person removed.
 - `tests/crypto.test.mjs`: ML-KEM-1024 against NIST ACVP known answers (`tests/mlkem1024-acvp.json`) in the
   WebAssembly build, and the public key check that runs without it; hybrid key wrapping, v1 key wrapping, AES-256-GCM and Ed25519 reject a wrong key, a wrong
   context or any changed byte, and hybrid boxes reject a removed, replaced or swapped half and v1 boxes relabelled

@@ -8,7 +8,7 @@ import {
   newMembership, signMembership, checkMembership, openGrant, grantFor, regrant, certifyManager,
   newEpochKey, sealMeta, openMeta, memberOf, validKem, kemPubOk, needsKeyUpgrade, keyExposedAfterUpgrade, epochKeyCheck, keyCheckCurrent, homeOf, GRANTS_V, V1_GRANT_AFTER_UPGRADE, ROLES,
 } from './membership.mjs';
-import { NodeClient, NodeError, normalizeNodeUrl, onRelayChange } from './sync.mjs';
+import { NodeClient, NodeError, normalizeNodeUrl, onRelayChange, nodeLabel } from './sync.mjs';
 
 const INVITE_DAYS = 7;
 /** How long a device keeps a node's answer about a member's ML-KEM key (and waits to retry the key upgrade). */
@@ -96,6 +96,10 @@ function unpinned(id, entry, doc, { local = false } = {}) {
   if (doc.epoch < (entry.epoch || 0)) return 'older epoch';
   return null;
 }
+/** A node that does not know this account (it lost its data, or went back to a backup made before it registered). */
+const unknownAccount = (err) => err instanceof NodeError && err.status === 401 && /Unknown account on this node|registered account required/.test(err.message || '');
+const ADD_AS_HOME = 'If it is gone for good, use “Add as home node” in Settings › Sync.';
+const RELINK_DAY = 86400000;
 /** Raise the pins to `doc`, which its home node holds, with its `home` and `homeMoved` (homeDocument); true if anything changed. */
 function pin(entry, doc) {
   const text = () => `${entry.owner}|${entry.version}|${entry.epoch}|${entry.home}|${entry.homeMoved}`;
@@ -128,6 +132,8 @@ export class Vault {
     this.kemCache = new Map(); // acct and node list (kemCacheKey) -> { at, signPub, kem, invalid }: the nodes' answer about an ML-KEM key
     this.upgradeTried = new Map(); // space id -> when this device last tried the key upgrade by itself
     this.grantRetried = new Map(); // space|version -> when a grant this device could not open last made it merge its keyring
+    this.homeLost = new Map(); // space id -> { url, id }: the home node of a profile this account owns has a new id (relinkHome)
+    this.registering = new Set(); // nodes this device is registering its account at again
   }
 
   static async open({ memory = false } = {}) {
@@ -236,6 +242,7 @@ export class Vault {
     this.kemCache = new Map();
     this.upgradeTried = new Map();
     this.grantRetried = new Map();
+    this.homeLost = new Map();
     if (notify) this.emit('lock');
   }
 
@@ -359,7 +366,29 @@ export class Vault {
 
   // ---- storage nodes ----
 
-  client(url) { return new NodeClient(url); }
+  /** A node that no longer knows this account is given it again (syncAccount), and the request is made once more. */
+  client(url) {
+    const node = new NodeClient(url), request = node.request.bind(node);
+    node.request = async (method, path, opts = {}) => {
+      try { return await request(method, path, opts); } catch (err) {
+        if (!unknownAccount(err) || !opts.session || opts.session !== this.session || this.registering.has(url)) throw err;
+      }
+      let reason = null;
+      this.registering.add(url);
+      try {
+        await this.db.setMeta(`header:${this.session.acct}:${url}`, null);
+        await this.syncAccount(url);
+      } catch (err) {
+        if (err instanceof NodeError && err.status === 0) throw err; // not reached: nothing to say about the account
+        reason = err.message;
+      } finally { this.registering.delete(url); }
+      if (reason === null) {
+        try { return await request(method, path, opts); } catch (err) { if (!unknownAccount(err)) throw err; }
+      }
+      throw new NodeError(401, `${nodeLabel(url)} no longer knows this account and did not take it again (${reason ?? 'it still does not know it'}). ${ADD_AS_HOME}`);
+    };
+    return node;
+  }
 
   /** The id a node gives itself, by which a membership document names its home node (`homeId`), or undefined. */
   async nodeId(url) {
@@ -534,7 +563,8 @@ export class Vault {
 
   /**
    * What a device without the profile takes: only a document its home node serves. The keyring's `home` is
-   * trusted; a document elsewhere only points to its home node, which is asked even when unlisted. It is followed
+   * trusted; a document elsewhere only points to its home node, asked when it is one of `urls` or the pointer is
+   * the owner's move since the pins (a node this device does not use is contacted for nothing else). It is followed
    * when it names the keyring's home or one of `urls` (with no home in the keyring), or when it moves the home
    * since the pins (higher version and `homeMoved`) and comes from the keyring's home or is the owner's. Each step
    * must follow from the one before. A document without `home` (from before it) may come from any node it lists.
@@ -542,9 +572,8 @@ export class Vault {
    */
   async homeDocument(id, entry, urls, accept = async () => true) {
     const got = new Map();
-    const get = (url) => { // a home node this account does not use yet learns the account first
-      if (!got.has(url)) got.set(url, (urls.has(url) ? Promise.resolve() : this.syncAccount(url))
-        .then(() => this.client(url).request('GET', `/v1/spaces/${id}`, { session: this.session })).then((r) => r.membership, () => null));
+    const get = (url) => { // a node that does not know this account yet is given it (client)
+      if (!got.has(url)) got.set(url, this.client(url).request('GET', `/v1/spaces/${id}`, { session: this.session }).then((r) => r.membership, () => null));
       return got.get(url);
     };
     const homeAt = (doc, url) => doc.home ?? ((doc.nodes || []).includes(url) ? url : homeOf(doc));
@@ -560,7 +589,9 @@ export class Vault {
       if (!trusted) { problem ||= [url, `A profile on this node names a home node this device cannot confirm yet (${doc.home})`]; continue; }
       let at = url;
       for (let hop = 0; doc && at !== homeAt(doc, at) && hop < 3; hop++) {
-        const home = homeAt(doc, at), next = await get(home);
+        const home = homeAt(doc, at), moves = doc.signer === doc.owner && (doc.homeMoved || 0) > (entry.homeMoved || 0);
+        if (!urls.has(home) && !moves) { problem = [url, `A profile on this node names a home node this device cannot confirm yet (${home})`]; doc = null; break; }
+        const next = await get(home);
         const stop = !next ? `A profile on this node waits for its home node (${home}) to answer before it opens here`
           : next.sig !== doc.sig && (unpinned(id, entry, next) || await checkMembership(next, doc)) && `The home node (${home}) of a profile on this node holds a membership document this device cannot follow`;
         if (stop) { problem = [url, stop]; doc = null; } else [doc, at] = [next, home];
@@ -620,6 +651,40 @@ export class Vault {
       await this.db.setMeta(pullKey, after);
       if (!res.more) break;
     }
+    if (this.homeLost.get(id)?.url === url) throw this.homeLostError(space, url, this.homeLost.get(id).id);
+  }
+
+  /**
+   * A home node that lost its data has a new id, and while documents name the old one it does not know it is the
+   * home node (it would take copies). The owner confirms naming it again (relinkHome); other devices wait.
+   */
+  homeLostError(space, url, id) {
+    if (space.membership.owner !== this.session.acct) return new Error('The profile’s home node lost its data (it has a new id): the owner’s device sets it up again');
+    this.homeLost.set(space.id, { url, id });
+    return new Error(`Your home node (${nodeLabel(url)}) seems to have lost its data: confirm to re-link it in Settings › Sync. ${ADD_AS_HOME}`);
+  }
+
+  /**
+   * The owner's confirmation that the home node lost its data: documents name it by the id it has now. Only once
+   * this account is registered there again, never with an id another of the profile's nodes reports, and at most
+   * once a day per profile.
+   */
+  async relinkHome(space) {
+    const url = homeOf(space.membership), lost = this.homeLost.get(space.id);
+    if (space.membership.owner !== this.session.acct || lost?.url !== url) throw new Error('This profile’s home node has nothing to re-link');
+    try { await this.client(url).request('GET', `/v1/spaces/${space.id}`, { session: this.session }); } catch (err) {
+      if (!(err instanceof NodeError && err.status === 404)) throw new Error(`${nodeLabel(url)} does not take this account again (${err.message}), so it is not re-linked. ${ADD_AS_HOME}`);
+    }
+    const id = await this.nodeId(url);
+    if (!id || id === space.membership.homeId) throw new Error(`${nodeLabel(url)} did not give a new id, so it is not re-linked`);
+    for (const n of space.membership.nodes) {
+      if (n !== url && await this.nodeId(n) === id) throw new Error(`${nodeLabel(n)} reports the same id as the home node, so it is not re-linked. ${ADD_AS_HOME}`);
+    }
+    const last = await this.db.getMeta(`relinked:${space.id}`);
+    if (last && Date.now() - last < RELINK_DAY) throw new Error(`This profile’s home node was re-linked less than a day ago. ${ADD_AS_HOME}`);
+    await this.updateMembership(space, (doc) => ({ ...doc, homeId: id }));
+    await this.db.setMeta(`relinked:${space.id}`, Date.now());
+    this.homeLost.delete(space.id);
   }
 
   /**
@@ -632,20 +697,20 @@ export class Vault {
     const node = this.client(url);
     const id = space.id;
     const copy = () => node.request('PUT', `/v1/spaces/${id}?copy=1`, { session: this.session, body: space.membership });
-    let remote;
+    let remote, nodeId;
     try {
-      remote = (await node.request('GET', `/v1/spaces/${id}`, { session: this.session })).membership;
+      ({ membership: remote, node: nodeId } = await node.request('GET', `/v1/spaces/${id}`, { session: this.session }));
     } catch (err) {
       // A refusal from a node is not proof of removal (it may be lying or out of date): it is reported as
       // a sync problem. Access ends only with a newer signed membership document that leaves this account out.
       if (!(err instanceof NodeError && err.status === 404 && space.canManage())) throw err;
-      // A home node that lost everything has a new id: the owner's device names it again, so it takes no copies.
       const homeId = url === homeOf(space.membership) && space.membership.homeId !== undefined && await this.nodeId(url);
-      if (homeId && homeId !== space.membership.homeId) {
-        if (space.membership.owner !== this.session.acct) throw new Error('The profile’s home node lost its data (it has a new id): the owner’s device sets it up again');
-        return this.updateMembership(space, (doc) => ({ ...doc, homeId }));
-      }
+      if (homeId && homeId !== space.membership.homeId) throw this.homeLostError(space, url, homeId);
       return copy();
+    }
+    if (url === homeOf(space.membership) && typeof nodeId === 'string' && space.membership.homeId !== undefined) {
+      if (nodeId === space.membership.homeId) this.homeLost.delete(id);
+      else if (space.membership.owner === this.session.acct) this.homeLost.set(id, { url, id: nodeId }); // reported after the sync (syncSpace)
     }
     const local = space.membership;
     const fromHome = url === homeOf(local), home = fromHome || local.home === undefined; // before `home`, any node

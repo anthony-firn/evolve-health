@@ -77,8 +77,15 @@ function syncSection(vault) {
         render();
       }, { small: true, kind: 'ghost' }) : null);
   };
+  // The home node of a profile this account owns lost its data: the owner confirms naming it again (Vault.relinkHome).
+  const lost = [...vault.homeLost].map(([id, { url: home }]) => h('p.callout.warn', icon('alert'),
+    ` Your home node (${nodeLabel(home)}) seems to have lost its data; confirm to re-link it. `,
+    button('Re-link', async () => {
+      try { await vault.relinkHome(vault.space(id)); toast('Re-linked'); } catch (err) { toast(err.message, 'error'); }
+      render();
+    }, { small: true })));
   return h('div.stack',
-    h('section.panel', h('h2', 'Sync nodes'),
+    h('section.panel', h('h2', 'Sync nodes'), lost,
       h('p', 'A node stores encrypted copies of your profiles so your phone, computer and caregivers stay in sync, and so a lost device doesn’t lose your records. It cannot read them, though it can see metadata such as which accounts share a profile and when it changes. Use one you run or trust; add more than one for extra safety.'),
       nodes.length ? h('ul.list', nodes.map((n) => row(n, true))) : h('p.muted', 'None. Your records are only in this browser.'),
       shared.length ? [h('h3', 'Used by profiles shared with you'), h('ul.list', shared.map((n) => row(n, false)))] : null,

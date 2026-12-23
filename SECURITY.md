@@ -152,24 +152,26 @@ Locking drops it; text copies are released, not zeroed.
   rotation names the document it was built on, and the home node takes it only as the next version of the document
   it holds; otherwise the device loads that one, and the change can be made again on top of it. It is then copied
   to the other nodes. The home node takes no copies but the owner's (so a home node restored from a backup catches
-  up) and the owner's move of the home away from it; a copy more than 64 versions ahead must be the owner's and
-  bring a new key. Only the owner sets or changes the home node's id: if the home node lost its data and made
-  itself a new id, the owner's device records it there (other devices report it and wait). (A document without the
-  id, from before it, is recognized by its home node only through a configured public address, `--public-url`.)
-  Devices take changes only from the home node, and from other nodes only a later move of it, so neither two
-  devices at once nor a device that missed a change can undo another's change, and a device that missed a move
-  cannot move the home back. A new device or an invitee takes a profile only from its home node: another node's
-  document only points there, and is followed when it names the home the account's keyring records, or when it is
-  the owner's and newer, in version and home move, than what the keyring recorded. While that node does not
-  answer, the device waits and names it. (If the keyring's home is gone and the newest document is a manager's, a
-  new device waits for the owner's next change.) The cost: while the home node is down, changes to who has access
-  wait, and a device that missed one gets it once the home node answers (records still sync through the other
-  nodes). If the home node is gone for good, the owner adds another node as the home node (Settings); that move
-  replaces the profile key, and the old home stays listed so that devices still using it get the move once it
-  answers. A change the old home takes, from a device that has not seen the move, stays there until a later change
-  of the owner's reaches it and replaces it. If that change was a removal, the owner's or a manager's device on
-  that side is asked whether to remove the person again, and nothing written on that side after the removal is
-  given to them.
+  up, however far behind it is) and the owner's move of the home away from it; elsewhere a copy more than 64
+  versions ahead must be the owner's and bring a new key. A node that no longer knows the account is given it
+  again. Only the owner sets or changes the home node's id: if the home node lost its data and made itself a new
+  id, the owner is asked to confirm re-linking it, which happens only once the account is registered there again,
+  never with an id another of the profile's nodes reports, and at most once a day (other devices report it and
+  wait). (A document without the id, from before it, is recognized by its home node only through a configured
+  public address, `--public-url`.) Devices take changes only from the home node, and from other nodes only a later
+  move of it, so neither two devices at once nor a device that missed a change can undo another's change, and a
+  device that missed a move cannot move the home back. A new device or an invitee takes a profile only from its
+  home node: another node's document only points there, and is followed when it names the home the account's
+  keyring records, or when it is the owner's and newer, in version and home move, than what the keyring recorded;
+  a node the device does not use is contacted for nothing else. While that node does not answer, the device waits
+  and names it. (If the keyring's home is gone and the newest document is a manager's, a new device waits for the
+  owner's next change.) The cost: while the home node is down, changes to who has access wait, and a device that
+  missed one gets it once the home node answers (records still sync through the other nodes). If the home node is
+  gone for good, the owner adds another node as the home node (Settings); that move replaces the profile key, and
+  the old home stays listed so that devices still using it get the move once it answers. A change the old home
+  takes, from a device that has not seen the move, stays there until a later change of the owner's reaches it and
+  replaces it. If that change was a removal, the owner's or a manager's device on that side is asked whether to
+  remove the person again, and nothing written on that side after the removal is given to them.
 - The home node decides which of two simultaneous changes wins, can refuse or delay changes or hold back the
   newest one, and can show different devices different validly signed documents of the same version (they
   follow it). It cannot forge or alter a membership document, add anyone, or read anything, like any other
