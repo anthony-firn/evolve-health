@@ -148,24 +148,34 @@ Locking drops it; text copies are released, not zeroed.
   gets no grant when the key is rotated, and cannot read records written after it until their app
   publishes one and an owner's or manager's device adds their grant.
 - Each profile has one home node, named in its signed membership document (the first node when it was made;
-  only the owner can change it). A membership change or key rotation takes effect only once the home node
-  accepts it, and is then copied to the other nodes, so two devices that reach different nodes cannot both
-  change the profile. The cost: while the home node is down, changes to who has access wait (records still
-  sync through the other nodes). If it is gone for good, the owner can move the home to another listed node
-  without it; that move replaces the profile key, and the old home stays listed so it gets the move as soon as
-  it answers. If the old home accepts a change from a device that has not seen the move before it gets the
-  move, that change stays on the old home until the owner's next change replaces it there too, and the device
-  that made it says its change was replaced.
-- The home node decides which of two simultaneous changes wins, and can refuse or delay changes, or hold back
-  the newest one; when an earlier version split a profile (each side's change accepted by a different node),
-  it is also the one whose side the others settle on. It cannot forge or alter a membership document, add
-  anyone, or read anything, like any other node.
-- A device never drops a profile key. Where it holds two for one epoch (the two sides of a split made by an
-  earlier version, which heals: devices settle on the home node's side, and an owner's or manager's device
-  that holds keys from the other side grants them to everyone), both open records, and the document's public
-  fingerprint of its current key decides which one writes. A change on the side that did not win is undone,
-  and the device that made it says so; a removal undone this way gives the person back access, including to
-  records written on that side since, until they are removed again.
+  only the owner can change it). A membership change or key rotation names the document it was built on, and
+  the home node takes it only as the next version of the document it holds; otherwise the device loads that
+  one, and the change can be made again on top of it. It is then copied to the other nodes. Devices take
+  changes only from the home node (and the owner's move of it from any node), so neither two devices at once
+  nor a device that missed a change can undo another's change. The cost: while the home node is down, changes
+  to who has access wait, and a device that missed one gets it once the home node answers (records still sync
+  through the other nodes). If the home node is gone for good, the owner adds another node as the home node
+  (Settings); that move replaces the profile key, and the old home stays listed so that devices still using it
+  get the move once it answers. A change the old home takes, from a device that has not seen the move, stays
+  there until the owner's next change reaches it and replaces it. If that change was a removal, the owner's or
+  a manager's device on that side is asked whether to remove the person again, and nothing written on that
+  side after the removal is given to them.
+- The home node decides which of two simultaneous changes wins, can refuse or delay changes or hold back the
+  newest one, and can show different devices different validly signed documents of the same version (they
+  follow it). It cannot forge or alter a membership document, add anyone, or read anything, like any other
+  node.
+- Apps and nodes from before version 0.3.0. A 0.3.0 node refuses a membership change that names no base
+  document (from an app before 0.3.0) once a newer app has changed the profile, saying to update the app. A
+  node from before 0.3.0 takes any newer valid document: through it, an older app can still replace a change
+  made at the same time, and that node's copy, which decides whom it lets read, can differ from the home node's
+  until a newer change replaces it; newer devices take nothing from that copy unless the node is the home node. A home node from before
+  0.3.0 does not compare base documents: two newer devices still cannot both change a profile (each change is
+  the next version), but one built on the other side of a split an older app made can replace a change.
+- A device never drops a profile key. Where it holds two for one epoch (the two sides of a split), both open
+  records, and the document's public fingerprint of its current key decides which one writes. At the same
+  version, a document from the other side gives way to the home node's. An owner's or manager's device that
+  holds keys from the other side grants them to everyone, except while the document lists someone that side
+  had removed: until that person is removed again, those keys stay with the devices that had them.
 - Storage is isolated per origin: serve the app from an origin no other app uses.
 - No time-delayed emergency access yet.
 - No independent audit by a third party, and no fuzzing beyond the tests in `tests/`.

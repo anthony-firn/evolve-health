@@ -2,7 +2,7 @@
 import { Vault } from '../core/vault.mjs';
 import { supportsModernCurves } from '../lib/crypto.mjs';
 import { scriptURL } from '../lib/tt.mjs';
-import { fill, h, clear, icon, button, toast } from './dom.mjs';
+import { fill, h, clear, icon, button, toast, confirmDialog } from './dom.mjs';
 import { nodeLabel } from '../core/sync.mjs';
 
 export const app = {
@@ -153,9 +153,21 @@ export function bindVault() {
   app.vault.on((what) => {
     if (what === 'request') toast('Someone accepted an invite and is waiting for your approval');
     if (what === 'joined') toast('Access granted: a shared profile was added');
-    if (what === 'replaced') toast(app.vault.replacedNotice, 'error');
+    if (what === 'undone') offerRemoval(app.vault.undone);
     scheduleRender();
   });
+}
+
+/** A removal made at the same moment as another change did not hold (Vault.applyMembership): offer to make it again. */
+async function offerRemoval({ space, accts }) {
+  const names = (await app.vault.members(space)).filter((m) => accts.includes(m.acct)).map((m) => m.name);
+  if (!names.length) return;
+  const body = `${names.join(', ')} can open ${space.profile.name || 'this profile'} again: they were removed at the same moment as another change to who has access, and that change was kept. What was written here after their removal stays hidden from them.`;
+  if (!await confirmDialog('A removal did not hold', body, { ok: 'Remove again', danger: true })) return;
+  try {
+    for (const acct of accts) if (space.membership.members.some((m) => m.acct === acct)) await app.vault.removeMember(space, acct);
+    toast('Removed');
+  } catch (err) { toast(err.message, 'error'); }
 }
 
 /** Swap in a different vault (the in-memory sample). */

@@ -170,6 +170,8 @@ export function mergeKeyrings(a, b) {
     }
     mine.keys = keys;
     if (Object.keys(others).length) mine.otherKeys = others; else delete mine.otherKeys;
+    const undone = [...new Set([...(ours.undone || []), ...(theirs.undone || [])])]; // see Vault.applyMembership
+    if (undone.length) mine.undone = undone; else delete mine.undone;
     for (const k of ['version', 'epoch']) if (entry[k] > (mine[k] || 0)) mine[k] = entry[k]; // membership pins only move forward
     if (entry.removed && !mine.removed && (entry.removedAt || 0) > (mine.addedAt || 0)) mine.removed = entry.removed;
   }

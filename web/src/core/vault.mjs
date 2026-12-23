@@ -19,7 +19,7 @@ const KEM_SWAP_MS = 24 * 60 * 60 * 1000;
 /** A membership change the profile's home node did not take: nothing changed on this device. `reason`: conflict, refused or unreachable. */
 export class MembershipError extends Error {
   constructor(reason, detail) {
-    super(reason === 'conflict' ? 'Someone changed who has access at the same moment. Nothing changed here, and this device now has their change: try again.'
+    super(reason === 'conflict' ? 'Someone changed who has access at the same moment, so nothing changed here: try again after the next sync.'
       : reason === 'refused' ? `The profile’s home sync node refused the change, so nothing changed (${detail}).`
         : 'No answer from the profile’s home sync node, so nothing changed here. Changes to who has access wait until it answers; records still sync. If the change reached it, it shows after the next sync.');
     this.reason = reason;
@@ -53,8 +53,27 @@ async function chooseKeys(held, granted, doc) {
   return { keys, otherKeys: others };
 }
 const setOtherKeys = (entry, otherKeys) => { if (Object.keys(otherKeys).length) entry.otherKeys = otherKeys; else delete entry.otherKeys; };
-/** What a change did that "your change was replaced" can name, and whether `doc` still has it. */
-const stillHas = (doc, c) => (c.node ? (doc.nodes || []).includes(c.node) === c.listed : (memberOf(doc, c.acct)?.role ?? null) === c.role);
+/** chooseKeys, kept in the keyring entry. */
+async function takeKeys(entry, granted, doc) {
+  const chosen = await chooseKeys(entry, granted, doc);
+  entry.keys = chosen.keys;
+  setOtherKeys(entry, chosen.otherKeys);
+  return chosen;
+}
+/**
+ * True while `doc` lists someone that this device's side of a split had removed (`entry.undone`, see
+ * applyMembership): no grant this device writes then carries its other keys, which they never had.
+ */
+const withheld = (entry, doc) => (entry?.undone || []).some((acct) => memberOf(doc, acct));
+/** `entry.undone` after `doc`, with `back` added: only the people `doc` still lists. */
+function keepUndone(entry, doc, back = []) {
+  const undone = [...new Set([...(entry.undone || []), ...back])].filter((acct) => memberOf(doc, acct));
+  if (undone.length) entry.undone = undone; else delete entry.undone;
+}
+/** Changes that write grants or members' names need the profile's current key. */
+function needKey(space) {
+  if (!space.rawKeys[space.membership.epoch]) throw new Error('This device does not have the profile’s current key yet, so it cannot make this change. Try again after the next sync, or on another of your devices.');
+}
 /** True when two keyrings hold the same things, whatever the order of their lists (a merge that added nothing). */
 const byText = (list) => [...(list || [])].map(canonicalJSON).sort();
 const sameKeyring = (a, b) => [a, b].map((k) => canonicalJSON({ ...k, updatedAt: 0, ...Object.fromEntries(['nodes', 'kems', 'requests', 'pending'].map((f) => [f, byText(k[f])])) }))
@@ -104,7 +123,6 @@ export class Vault {
     this.kemCache = new Map(); // acct and node list (kemCacheKey) -> { at, signPub, kem, invalid }: the nodes' answer about an ML-KEM key
     this.upgradeTried = new Map(); // space id -> when this device last tried the key upgrade by itself
     this.grantRetried = new Map(); // space|version -> when a grant this device could not open last made it merge its keyring
-    this.seenVersions = new Map(); // space id -> the highest version a node showed in a validly signed document this device refused
   }
 
   static async open({ memory = false } = {}) {
@@ -213,7 +231,6 @@ export class Vault {
     this.kemCache = new Map();
     this.upgradeTried = new Map();
     this.grantRetried = new Map();
-    this.seenVersions = new Map();
     if (notify) this.emit('lock');
   }
 
@@ -337,7 +354,13 @@ export class Vault {
 
   client(url) { return new NodeClient(url); }
 
-  async addNode(text) {
+  /**
+   * Add a node to the account and to every profile it owns. `home`: also make it their home node, for when the
+   * current one is gone for good. That is a key rotation the new node takes, not the old home: no change built on
+   * the old epoch can follow it, and the old home stays listed, so devices still using it get the move once it
+   * answers again (and devices on the profile's other nodes at their next sync).
+   */
+  async addNode(text, { home = false } = {}) {
     const url = normalizeNodeUrl(text);
     const info = await this.client(url).info();
     if (info.software !== 'evolve-health-node') throw new Error('That address is not an Evolve Health node');
@@ -345,9 +368,14 @@ export class Vault {
     if (!this.keyring.nodes.includes(url)) this.keyring.nodes.push(url);
     let failed = null; // one profile's change that no node took does not hold up the others
     for (const space of this.spaces.values()) {
-      if (space.membership.owner !== this.session.acct || space.membership.nodes.includes(url)) continue;
+      if (space.membership.owner !== this.session.acct || (home ? homeOf(space.membership) === url : space.membership.nodes.includes(url))) continue;
+      const add = (doc) => [...new Set([...doc.nodes, url])];
       try {
-        await this.updateMembership(space, (doc) => ({ ...doc, nodes: [...doc.nodes, url] }));
+        if (!home) await this.updateMembership(space, (doc) => ({ ...doc, nodes: add(doc) }));
+        else {
+          await this.syncMembership(space, url).catch(() => {}); // a copy it holds is brought up to date first
+          await this.rotateKeys(space, (doc) => { doc.nodes = add(doc); doc.home = url; }, { home: url });
+        }
         this.keyring.spaces[space.id].nodes = [...space.membership.nodes];
       } catch (err) { failed ||= err; }
     }
@@ -371,20 +399,6 @@ export class Vault {
     this.keyring.nodes = this.keyring.nodes.filter((n) => n !== url);
     this.nodeStatus.delete(url);
     await this.persistKeyring();
-  }
-
-  /**
-   * Owner only: make `url`, one of the profile's nodes, its home node, the one whose acceptance makes a membership
-   * change take effect. The current home node must take this change too. When it is gone for good, `homeIsDown`
-   * has the new home take it instead, with a key rotation: no document built on the old epoch can follow it, so a
-   * change the old home might still take cannot quietly replace it. The old home stays listed and gets the change
-   * as soon as it answers again.
-   */
-  async setHome(space, url, { homeIsDown = false } = {}) {
-    if (space.membership.owner !== this.session.acct) throw new Error('Only the owner can choose the home node');
-    if (!(space.membership.nodes || []).includes(url)) throw new Error('Add that node to the profile first');
-    if (!homeIsDown) return this.updateMembership(space, (doc) => ({ ...doc, home: url }));
-    return this.rotateKeys(space, (doc) => { doc.home = url; }, { home: url });
   }
 
   scheduleSync(delay = 1500) {
@@ -472,6 +486,8 @@ export class Vault {
     if (ifChanged && sameKeyring(merged, this.session.keyring)) return false;
     adoptKeyring(this.session, merged);
     rec.header.version = Math.max(rec.header.version, remote.header.version);
+    // A key the merge brought for an epoch is written with only if the document's keyCheck names it (chooseKeys).
+    for (const space of this.spaces.values()) if (this.keyring.spaces[space.id]) await takeKeys(this.keyring.spaces[space.id], null, space.membership);
     await this.persistKeyring();
     for (const space of this.spaces.values()) { // profile keys the other device had: records sealed with them open now
       const entry = this.keyring.spaces[space.id];
@@ -493,9 +509,7 @@ export class Vault {
           const { membership } = await this.client(url).request('GET', `/v1/spaces/${id}`, { session: this.session });
           const problem = unpinned(id, entry, membership) || await checkMembership(membership, null);
           if (problem) { refused.set(url, `This node sent a membership document for a profile that this account refused (${problem})`); continue; }
-          const chosen = await chooseKeys(entry, null, membership); // another device of this account may hold more than one key for an epoch
-          entry.keys = chosen.keys;
-          setOtherKeys(entry, chosen.otherKeys);
+          await takeKeys(entry, null, membership); // another device of this account may hold more than one key for an epoch
           pin(entry, membership);
           await this.adoptSpace(id, membership, entry.keys);
           adopted = true;
@@ -560,59 +574,50 @@ export class Vault {
   }
 
   /**
-   * Line up this device's membership document with `url`'s. A newer one is checked and taken; an older one gets
-   * ours. At the same version, a different document (two sides of a split, made by an app from before changes
-   * waited for the home node) gives way to the one on the profile's home node.
+   * Line up this device's membership document with `url`'s. Changes come from the profile's home node: a newer
+   * document there is checked and taken, and at the same version a different one (two sides of a split an older
+   * app made) gives way to it. Any other node brings only the owner's move of the home node, so devices still on
+   * the old home find the new one, and gets copies: an older document there gets ours.
    */
   async syncMembership(space, url) {
     const node = this.client(url);
     const id = space.id;
+    const copy = () => node.request('PUT', `/v1/spaces/${id}?copy=1`, { session: this.session, body: space.membership });
     let remote;
     try {
       remote = (await node.request('GET', `/v1/spaces/${id}`, { session: this.session })).membership;
     } catch (err) {
       // A refusal from a node is not proof of removal (it may be lying or out of date): it is reported as
       // a sync problem. Access ends only with a newer signed membership document that leaves this account out.
-      if (err instanceof NodeError && err.status === 404 && space.canManage()) {
-        await node.request('PUT', `/v1/spaces/${id}`, { session: this.session, body: space.membership });
-        return;
-      }
+      if (err instanceof NodeError && err.status === 404 && space.canManage()) return copy();
       throw err;
     }
     const local = space.membership;
+    const home = url === homeOf(local);
     if (remote.version > local.version) {
-      const problem = await checkMembership(remote, local);
+      const problem = unpinned(id, this.keyring.spaces[id], remote) || await checkMembership(remote, local);
       // An app from before hybrid wrapping wrote a v1 grant through a node from before 0.3.0, after the upgrade: the
-      // current key may be in it. Otherwise the change verified, so the owner's or a manager's device takes it and
-      // replaces the key at once; other devices refuse it until then.
+      // current key may be in it. Otherwise the change verified, so the owner's or a manager's device replaces the key
+      // at once, on top of that change where the home node holds it; other devices refuse it until then.
       const manages = ROLES[memberOf(remote, this.session.acct)?.role] >= ROLES.manager;
       if (problem === V1_GRANT_AFTER_UPGRADE && manages) {
-        await this.applyMembership(space, remote);
+        if (home) await this.applyMembership(space, remote);
         this.upgradeTried.set(id, Date.now()); // autoUpgrade tries again later if no node takes it now
         return this.rotateKeys(space).catch((err) => {
           throw new Error(`An older app version shared this profile’s key without hybrid wrapping; replacing the key failed: ${err.message}`);
         });
       }
-      if (problem) {
-        // A validly signed document this one cannot follow (the other side of a split): the next change made here
-        // gets a higher version, so it can replace that document wherever it is.
-        if (!await checkMembership(remote, null)) this.seenVersions.set(id, Math.max(this.seenVersions.get(id) || 0, remote.version));
-        throw new Error('A node sent a membership change that does not verify');
-      }
+      if (!home && (problem || homeOf(remote) === homeOf(local))) return; // not from the home node, and no move of it
+      if (problem) throw new Error('A node sent a membership change that does not verify');
       await this.applyMembership(space, remote);
     } else if (remote.version < local.version) {
-      await node.request('PUT', `/v1/spaces/${id}`, { session: this.session, body: local });
-    } else if (remote.sig !== local.sig && url === homeOf(local)) {
+      await copy();
+    } else if (remote.sig !== local.sig && home) {
       const problem = unpinned(id, this.keyring.spaces[id], remote) || (remote.owner !== local.owner && 'owner changed')
         || (local.grantsV === GRANTS_V && remote.grantsV !== GRANTS_V && 'hybrid grants undone') || await checkMembership(remote, null);
       if (problem) throw new Error(`The home node holds another membership document of the same version, which this device refused (${problem})`);
       await this.applyMembership(space, remote);
     }
-  }
-
-  /** Load what the profile's home node holds now (after it refused a change of ours). */
-  async reloadMembership(space, home) {
-    await this.syncMembership(space, home).catch(() => {});
   }
 
   async pushBlobs(space, url) {
@@ -645,17 +650,18 @@ export class Vault {
   /**
    * Take `doc`, a verified document. No profile key is dropped (chooseKeys): where its grant brings another key for
    * an epoch this device holds (the two sides of a split), both open records, and its keyCheck decides which one
-   * writes. Says so when it replaces this device's own accepted change (checkOwnChange).
+   * writes. Someone this device's side had removed whom `doc` lists again (the other side kept them; a person
+   * invited again since has a later `since`) gets none of this side's keys (withheld), and the owner's or a
+   * manager's device is asked whether to remove them again ('undone').
    */
   async applyMembership(space, doc) {
     const me = memberOf(doc, this.session.acct);
     if (!me) return this.lostAccess(space, doc);
     const entry = this.keyring.spaces[space.id];
-    const { keys, otherKeys } = await chooseKeys(entry, await this.openMyGrant(doc), doc);
-    entry.keys = keys;
-    setOtherKeys(entry, otherKeys);
+    const { keys, otherKeys } = await takeKeys(entry, await this.openMyGrant(doc), doc);
     space.setKeys(keys, otherKeys);
-    this.checkOwnChange(entry, doc);
+    const back = (space.membership.former || []).filter((f) => { const m = memberOf(doc, f.acct); return m && !memberOf(space.membership, f.acct) && (m.since || 0) < f.removed; }).map((f) => f.acct);
+    keepUndone(entry, doc, back);
     entry.role = me.role;
     pin(entry, doc);
     space.membership = doc;
@@ -664,6 +670,7 @@ export class Vault {
     // Re-read stored operations: some may only now be readable with a new key.
     await space.ingest(await this.db.getOps(space.id));
     this.emit();
+    if (back.length && ROLES[me.role] >= ROLES.manager) { this.undone = { space, accts: back }; this.emit('undone'); }
   }
 
   /**
@@ -697,69 +704,37 @@ export class Vault {
    * the home node, records do not. Throws MembershipError when it did not take it.
    */
   async updateMembership(space, change) {
-    const before = space.membership;
     const signed = await this.prepareMembership(space, change);
     const taken = await this.publishOrThrow(space, signed);
     space.membership = signed;
     await this.db.setMeta(`membership:${space.id}`, signed);
-    await this.noteOwnChange(space, before, signed);
     if (taken) pin(this.keyring.spaces[space.id], signed);
     await this.persistKeyring();
     return signed;
   }
 
   /**
-   * Send `signed` to the profile's home node (`home`: by default the one the current document names), which decides:
-   * true when it took it, false when the profile has no nodes, MembershipError otherwise (after a 409, with the home
-   * node's document loaded). Then copied to the other nodes; sync copies it to any that miss it now.
+   * Send `signed` to the profile's home node (`home`: by default the one the current document names) as a change on
+   * top of this device's current document, which the home node takes only while it still holds that document
+   * (`base`): true when it took it, false when the profile has no nodes, MembershipError otherwise (after a 409,
+   * with the home node's document loaded if it verifies). Then copied to the other nodes; sync copies it to any that
+   * miss it now.
    */
   async publishOrThrow(space, signed, { home = homeOf(space.membership) ?? homeOf(signed) } = {}) {
     if (!home) return false;
-    const put = (url) => this.client(url).request('PUT', `/v1/spaces/${space.id}`, { session: this.session, body: signed });
-    try { await put(home); } catch (err) {
-      if (err instanceof NodeError && err.status === 409) { await this.reloadMembership(space, home); throw new MembershipError('conflict'); }
+    const put = (url, query) => this.client(url).request('PUT', `/v1/spaces/${space.id}?${query}`, { session: this.session, body: signed });
+    try { await put(home, `base=${space.membership.sig}`); } catch (err) {
+      if (err instanceof NodeError && err.status === 409) { await this.syncMembership(space, home).catch(() => {}); throw new MembershipError('conflict'); }
       throw err instanceof NodeError ? new MembershipError('refused', err.message) : new MembershipError('unreachable');
     }
-    await Promise.all((signed.nodes || []).filter((url) => url !== home).map((url) => put(url).catch(() => {})));
+    await Promise.all((signed.nodes || []).filter((url) => url !== home).map((url) => put(url, 'copy=1').catch(() => {})));
     return true;
-  }
-
-  /** Remember what this device's accepted change did, to say so if a split replaces it later (checkOwnChange). */
-  async noteOwnChange(space, before, after) {
-    const entry = this.keyring.spaces[space.id];
-    const changes = [];
-    for (const m of after.members) { const was = memberOf(before, m.acct)?.role ?? null; if (was !== m.role) changes.push({ acct: m.acct, role: m.role, was }); }
-    for (const m of before.members) if (!memberOf(after, m.acct)) changes.push({ acct: m.acct, role: null, was: m.role });
-    for (const n of new Set([...(before.nodes || []), ...(after.nodes || [])])) {
-      const listed = (after.nodes || []).includes(n);
-      if ((before.nodes || []).includes(n) !== listed) changes.push({ node: n, listed });
-    }
-    if (!changes.length) { delete entry.ownChange; return; }
-    const names = (await openMeta(before, space.rawKeys).catch(() => null))?.names || {};
-    const name = (acct) => names[acct] || 'someone';
-    for (const c of changes) {
-      c.text = c.node ? `${c.listed ? 'adding' : 'removing'} the sync node ${c.node}`
-        : c.role === null ? `removing ${name(c.acct)}` : c.was === null ? `access for ${name(c.acct)}` : `${name(c.acct)} as ${c.role}`;
-    }
-    entry.ownChange = { version: after.version, sig: after.sig, changes };
-  }
-
-  /** `doc` takes the place of this device's last accepted change: what of it is gone is announced ('replaced'). */
-  checkOwnChange(entry, doc) {
-    const own = entry.ownChange;
-    if (!own || doc.version < own.version) return;
-    delete entry.ownChange;
-    const lost = doc.sig === own.sig ? [] : own.changes.filter((c) => !stillHas(doc, c)).map((c) => c.text);
-    if (!lost.length) return;
-    this.replacedNotice = `Your change was replaced by another made at the same time: ${lost.join('; ')}. Make it again if it is still needed.`;
-    this.emit('replaced');
   }
 
   /** The next version of the membership document after `change`, signed and checked, not yet used. */
   async prepareMembership(space, change) {
     const next = await change(structuredClone(space.membership));
-    // Above any version a node showed for the other side of a split, so this one can replace it everywhere.
-    next.version = Math.max(space.membership.version, this.seenVersions.get(space.id) || 0) + 1;
+    next.version = space.membership.version + 1; // the home node takes only the version after the one it holds
     if (!next.nodes?.length) delete next.home;
     else if (next.home === undefined) next.home = homeOf(space.membership) ?? homeOf(next); // written down, so adding a node never moves it
     // Viewers listed before write windows existed keep the window they had: up to the last change.
@@ -826,6 +801,7 @@ export class Vault {
    * in their entry with a hybrid grant of every key it holds.
    */
   async catchUpGrants(space) {
+    if (!space.rawKeys[space.membership.epoch]) return; // the grants it rewrites would lose the current key
     const found = await this.memberKems(space);
     const share = await this.keysToShare(space);
     if (!found.size && !share) return;
@@ -834,7 +810,8 @@ export class Vault {
       await this.updateMembership(space, async (doc) => {
         for (const m of doc.members) if (found.has(m.acct)) Object.assign(m, found.get(m.acct));
         const to = { ...doc, members: doc.members.filter((m) => share || found.has(m.acct)) };
-        doc.grants = { ...doc.grants, ...await regrant(to, space.rawKeys, this.session.acct, { self: true, otherKeys: space.otherKeys }) };
+        const otherKeys = withheld(this.keyring.spaces[space.id], doc) ? {} : space.otherKeys;
+        doc.grants = { ...doc.grants, ...await regrant(to, space.rawKeys, this.session.acct, { self: true, otherKeys }) };
         return doc;
       });
     } catch (err) {
@@ -846,10 +823,11 @@ export class Vault {
 
   /**
    * True when this device holds profile keys that its own grant in the document lacks: keys from both sides of a
-   * split. Catch-up then grants every member all of them, so records written on either side open everywhere.
+   * split. Catch-up then grants every member all of them, so records written on either side open everywhere; not
+   * while the document lists someone this side had removed (withheld).
    */
   async keysToShare(space) {
-    if (!Object.keys(space.otherKeys).length) return false;
+    if (!Object.keys(space.otherKeys).length || withheld(this.keyring.spaces[space.id], space.membership)) return false;
     const granted = await openGrant(this.session, space.membership).catch(() => null);
     const pairs = (keys = {}, others = {}) => [...Object.entries(keys).map(([e, k]) => `${e}|${k}`), ...Object.entries(others).flatMap(([e, list]) => list.map((k) => `${e}|${k}`))];
     const has = new Set(pairs(granted?.keys, granted?.otherKeys));
@@ -865,6 +843,7 @@ export class Vault {
    * keys travel inside the new grants.
    */
   async rotateKeys(space, edit = () => {}, { home } = {}) {
+    needKey(space); // otherwise the new grants would lose the current key, and the names sealed with it
     const names = (await openMeta(space.membership, space.rawKeys)).names || {};
     const entry = this.keyring.spaces[space.id];
     const keys = { ...space.rawKeys };
@@ -880,7 +859,7 @@ export class Vault {
       keys[doc.epoch] = newEpochKey();
       doc.keyCheck = await epochKeyCheck(doc.space, doc.epoch, keys[doc.epoch]);
       doc.grantsV = GRANTS_V;
-      doc.grants = await regrant(doc, keys, this.session.acct, { self: true, otherKeys: others });
+      doc.grants = await regrant(doc, keys, this.session.acct, { self: true, otherKeys: withheld(entry, doc) ? {} : others });
       doc.meta = await sealMeta(doc, keys, { names });
       return doc;
     });
@@ -890,7 +869,7 @@ export class Vault {
     space.setKeys(keys, others);
     space.membership = signed;
     await this.db.setMeta(`membership:${space.id}`, signed);
-    await this.noteOwnChange(space, before, signed);
+    keepUndone(entry, signed);
     if (taken) pin(entry, signed);
     this.noteKemSwaps(space, before, kems);
     await this.persistKeyring();
@@ -1050,6 +1029,7 @@ export class Vault {
     const req = (this.keyring.requests || []).find((r) => r.id === id);
     const space = req && this.spaces.get(req.space);
     if (!space) throw new Error('That request is no longer valid');
+    needKey(space);
     const member = { acct: req.acct, role: req.role, signPub: req.signPub, boxPub: req.boxPub, since: Date.now() };
     // A request from an app without ML-KEM keys: their key may be on a node by now. Without one they join with
     // no grant, and get it once they publish a key (catchUpGrants); until then the profile stays pending for them.
@@ -1063,7 +1043,7 @@ export class Vault {
       doc.former = (doc.former || []).filter((m) => m.acct !== member.acct);
       if (member.role === 'manager') doc.certs = { ...doc.certs, [member.acct]: await certifyManager(this.session, doc, member) };
       doc.grants = { ...doc.grants };
-      if (kemPubOk(member.kemPub)) doc.grants[member.acct] = await grantFor(doc.space, member, space.rawKeys, space.otherKeys);
+      if (kemPubOk(member.kemPub)) doc.grants[member.acct] = await grantFor(doc.space, member, space.rawKeys, withheld(this.keyring.spaces[space.id], doc) ? {} : space.otherKeys);
       else delete doc.grants[member.acct];
       doc.meta = await sealMeta(doc, space.rawKeys, { names: { ...names, [member.acct]: req.name || req.label || 'Caregiver' } });
       return doc;
@@ -1074,6 +1054,7 @@ export class Vault {
   }
 
   async changeRole(space, acct, role) {
+    needKey(space);
     const names = (await openMeta(space.membership, space.rawKeys)).names || {};
     await this.updateMembership(space, async (doc) => {
       const m = doc.members.find((x) => x.acct === acct);
@@ -1122,9 +1103,9 @@ export class Vault {
       const granted = await this.openMyGrant(membership);
       const me = memberOf(membership, this.session.acct);
       if (!granted || !me) continue;
-      const { keys, otherKeys } = await chooseKeys({ keys: {} }, granted, membership);
-      this.keyring.spaces[p.space] = { keys, role: me.role, owner: p.owner, kind: membership.kind, nodes: membership.nodes, addedAt: Date.now(), version: membership.version, epoch: membership.epoch };
-      setOtherKeys(this.keyring.spaces[p.space], otherKeys);
+      const entry = { role: me.role, owner: p.owner, kind: membership.kind, nodes: membership.nodes, addedAt: Date.now(), version: membership.version, epoch: membership.epoch };
+      const { keys } = await takeKeys(entry, granted, membership);
+      this.keyring.spaces[p.space] = entry;
       this.keyring.pending = this.keyring.pending.filter((x) => x.space !== p.space);
       await this.persistKeyring();
       await this.adoptSpace(p.space, membership, keys);

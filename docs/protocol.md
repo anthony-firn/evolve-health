@@ -89,23 +89,28 @@ before `keyCheck` keeps it through its own rotation, where it then names an earl
 `home` names the profile's home node and must be one of `nodes`; without it, the home node is the lowest node
 address in `nodes`. A version whose home node differs from the previous version's must be signed by the owner.
 A first-seen document must be signed by the owner or by a manager holding an owner certificate (version 1
-always by the owner).
+always by the owner). `version` and `epoch` are whole numbers from 1 up to 2^53 - 1.
 
-A change of any kind takes effect on the changing device only once the home node (that of the version it
-follows) has accepted it, after which the device copies it to the other nodes; a profile without nodes changes
-at once. The home node's 409 (not newer) means another change won: the device loads the home node's document. A
-422 is a rule the document breaks. Devices write `home` down in the first change they make. When the home node
-is gone, the owner can name another listed node home with a key rotation that the new home accepts. A device
-holding a document of the same version as the home node's but different (two sides of a split made by an
-earlier version) takes the home node's, after checking it as a first-seen document that does not lower its pins
-or drop `grantsV`. A device that sees a validly signed document it cannot follow gives its next change a higher
-version than that one.
+A change of any kind is the next version of the device's current document, sent to the home node (that of the
+version it follows) with `?base=<sig of that document>`, and takes effect on the device only once the home node
+has accepted it; the device then copies it to the other nodes with `?copy=1`. A profile without nodes changes at
+once. The home node's 409 means it holds another document (another change won, or the device missed one): the
+device loads the home node's document. A 422 is a rule the document breaks. Devices write `home` down in the
+first change they make. Devices take a newer document only from the home node, and from any other node only one
+that moves the home node (signed by the owner). At the same version, a different document on the home node (two
+sides of a split an older app made) replaces the device's, after checking it as a first-seen document that does
+not lower its pins or drop `grantsV`. When the home node is gone for good, the owner adds another node as home
+with a key rotation that the new node accepts (the old home stays listed).
 
-No profile key is dropped. A grant that brings another key for an epoch the device holds adds it to the
-entry's `otherKeys`, which only open records; for the document's epoch, the key the device writes with is the
-one `keyCheck` names, else the one its grant brings (with neither, it cannot write until it gets one). An owner's
-or manager's device whose own grant lacks keys it holds (keys from both sides of a split) grants every member
-all of them, `otherKeys` included.
+No profile key is dropped. A grant that brings another key for an epoch the device holds adds it to the entry's
+`otherKeys`, which only open records; for the document's epoch, the key the device writes with is the one
+`keyCheck` names, else the one its grant brings (with neither, it cannot write, approve, change roles or replace
+the key until it gets one), also after a keyring merge. An owner's or manager's device whose own grant lacks keys
+it holds (keys from both sides of a split) grants every member all of them, `otherKeys` included. Someone the
+device's previous document had in `former` whom a newer document lists again with an earlier `since` (a removal
+the other side of a split did not have) is kept in the keyring entry's `undone`: while the document lists them,
+the device puts no `otherKeys` in any grant, and the owner's or a manager's device asks whether to remove them
+again.
 
 Clients accept an operation from a helper or above at any time, and from a viewer or former member only
 if its clock reading (milliseconds) is no later than their `writeUntil`: the changer's clock reading when
@@ -226,7 +231,7 @@ node, so another node holding the same account would accept it within that time.
 | `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares; refused (409) while it owns profiles on the node |
 | `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (`e` 43 characters, `k` 2,091) or v1 `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
-| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership; 409 when the stored version is not older, 422 with the rule when the document breaks one |
+| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership. `?base=<sig>`: a change, taken only as the next version of the stored document whose `sig` it names (409 otherwise); `?copy=1`: a copy, taken when newer (409 when not). Neither: from an app before 0.3.0, refused (422) once the stored document has `home` or `grantsV`. 422 with the rule when the document breaks one; the stored document sent again is answered 200 |
 | `GET /v1/spaces/:space` | members and former members | membership and sequence number (former members, so their devices can verify a removal) |
 | `DELETE /v1/spaces/:space` | owner | erase the profile from the node |
 | `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership; failures are skipped and counted (`{ added, rejected, seq }`) |

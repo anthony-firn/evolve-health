@@ -56,10 +56,10 @@ export const keyCheckCurrent = (doc) => typeof doc?.keyCheck === 'string' && Num
 const KEY_CHECK = /^[1-9][0-9]{0,15}\.[A-Za-z0-9_-]{43}$/;
 
 /**
- * The profile's home node: the one node whose acceptance makes a membership change take effect, so two devices
- * reaching different nodes cannot both change it (Vault.publishOrThrow). Named by `home` in the document (set
- * when the profile is made, changed only by the owner); for documents without it, the lowest node address, which
- * every device works out the same way.
+ * The profile's home node: the one node whose acceptance makes a membership change take effect, and which takes
+ * a change only on top of the document it holds, so two devices cannot both change it (Vault.publishOrThrow).
+ * Named by `home` in the document (set when the profile is made, changed only by the owner); for documents
+ * without it, the lowest node address, which every device works out the same way.
  */
 export const homeOf = (doc) => doc?.home ?? [...(doc?.nodes || [])].sort()[0] ?? null;
 
@@ -92,7 +92,8 @@ async function hasValidCert(doc, member) {
  * otherwise a short reason. Used identically by clients and storage nodes.
  */
 export async function checkMembership(doc, previous = null) {
-  if (!doc || doc.v !== 1 || typeof doc.space !== 'string' || !Array.isArray(doc.members) || typeof doc.version !== 'number') return 'malformed';
+  if (!doc || doc.v !== 1 || typeof doc.space !== 'string' || !Array.isArray(doc.members)) return 'malformed';
+  if (![doc.version, doc.epoch].every((n) => Number.isSafeInteger(n) && n >= 1)) return 'malformed';
   const owner = doc.members.find((m) => m.acct === doc.owner);
   if (!owner || owner.role !== 'owner' || doc.members.filter((m) => m.role === 'owner').length !== 1) return 'owner missing';
   const seen = new Set();

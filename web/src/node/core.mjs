@@ -271,8 +271,17 @@ export class StorageNode {
       const rec = await this.kv.getJSON(`space/${space}`);
       if (!rec && doc.owner !== auth.acct) throw new HttpError(403, 'Only the owner can create a profile here');
       if (doc.signer !== auth.acct) throw new HttpError(403, 'Document must be signed by the uploader');
-      const problem = await checkMembership(doc, rec?.membership || null);
-      if (problem === 'not newer' && rec?.membership.sig === doc.sig) return json(200, { ok: true, version: doc.version });
+      const held = rec?.membership;
+      if (held?.sig === doc.sig) return json(200, { ok: true, version: doc.version }); // sent again (its answer was lost)
+      // A change names the document it was built on (`base`) and is taken only as the next version of the one held
+      // here; otherwise 409, and the device loads this one. `copy`: a document the home node took, passed on. Neither:
+      // an app from before 0.3.0, which may change only profiles that no newer app has changed.
+      const base = ctx.url.searchParams.get('base');
+      if (held && base !== null && base !== held.sig) throw new HttpError(409, 'Membership rejected: built on an older document');
+      if (held && base === null && !ctx.url.searchParams.has('copy') && (held.home !== undefined || held.grantsV !== undefined)) {
+        throw new HttpError(422, 'Membership rejected: update Evolve Health to change this profile');
+      }
+      const problem = (held && base !== null && doc.version !== held.version + 1 && 'not the next version') || await checkMembership(doc, held || null);
       // 409 only when another change got there first (try again on top of it); a rule the document breaks is 422.
       if (problem) throw new HttpError(!rec ? 400 : problem === 'not newer' ? 409 : 422, `Membership rejected: ${problem}`);
       // Charged to the owner, at least MEMBERSHIP_RESERVE. Documents stored before this are charged from

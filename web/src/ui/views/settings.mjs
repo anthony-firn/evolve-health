@@ -66,6 +66,7 @@ function syncSection(vault) {
   url.addEventListener('input', () => { appState.hold = true; });
   const nodes = vault.keyring.nodes;
   const shared = vault.nodesInUse().filter((n) => !nodes.includes(n));
+  const owns = [...vault.spaces.values()].some((s) => s.membership.owner === vault.session.acct); // the home node of its own profiles
   const row = (n, removable) => {
     const st = vault.nodeStatus.get(n);
     return h('li', h('span.kind-icon', icon(n === BROWSER_NODE ? 'home' : 'cloud', { size: 18 })),
@@ -84,7 +85,11 @@ function syncSection(vault) {
       h('div.row', field({ label: 'Add a node' }, url), button('Add', async (e) => {
         const btn = e.currentTarget; btn.disabled = true;
         try { const info = await vault.addNode(url.value); toast(`Connected to ${info.name}`); appState.hold = false; render(); } catch (err) { toast(err.message, 'error'); btn.disabled = false; }
-      }, { kind: 'primary', iconName: 'plus' })),
+      }, { kind: 'primary', iconName: 'plus' }), owns ? button('Add as home node', async () => {
+        if (!await confirmDialog('Make it the home node?', ['Changes to who can open your profiles go through their home node. Use this only if that node is gone for good.',
+          'Each profile you own gets a new key, and this node becomes its home. People whose devices still use the old node get the change once they sync with a node that has it, or with the old one if it comes back.'], { ok: 'Make it the home node', danger: true })) return;
+        try { const info = await vault.addNode(url.value, { home: true }); toast(`${info.name} is now the home node`); appState.hold = false; render(); } catch (err) { toast(err.message, 'error'); }
+      }, { kind: 'ghost' }) : null),
       !nodes.includes(BROWSER_NODE) ? h('p.hint', 'Sharing this computer with family? ', h('a', { href: '#', onClick: async (e) => { e.preventDefault(); try { await vault.addNode(BROWSER_NODE); toast('Added'); } catch (err) { toast(err.message, 'error'); } render(); } }, 'Relay between vaults in this browser'), ' lets each person keep their own vault here and give each other access, with no server.') : null,
       button('Sync now', async () => { await vault.syncAll(); toast('Synced'); render(); }, { iconName: 'sync' })),
     h('section.panel', h('h2', 'Run your own node'),
