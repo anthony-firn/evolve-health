@@ -385,7 +385,9 @@ export class Vault {
       if (reason === null) {
         try { return await request(method, path, opts); } catch (err) { if (!unknownAccount(err)) throw err; }
       }
-      throw new NodeError(401, `${nodeLabel(url)} no longer knows this account and did not take it again (${reason ?? 'it still does not know it'}). ${ADD_AS_HOME}`);
+      const home = [...this.spaces.values()].some((s) => s.membership.owner === this.session.acct && homeOf(s.membership) === url);
+      const why = /registration code/.test(reason ?? '') ? 'needs a registration code from its operator to take it again' : `did not take it again (${reason ?? 'it still does not know it'})`;
+      throw new NodeError(401, `${nodeLabel(url)} no longer knows this account and ${why}.${home ? ` ${ADD_AS_HOME}` : ''}`);
     };
     return node;
   }
@@ -672,6 +674,8 @@ export class Vault {
   async relinkHome(space) {
     const url = homeOf(space.membership), lost = this.homeLost.get(space.id);
     if (space.membership.owner !== this.session.acct || lost?.url !== url) throw new Error('This profile’s home node has nothing to re-link');
+    const { protocol, hostname } = new URL(url);
+    if (protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(hostname)) throw new Error(`${url} is re-linked only over https. ${ADD_AS_HOME}`);
     try { await this.client(url).request('GET', `/v1/spaces/${space.id}`, { session: this.session }); } catch (err) {
       if (!(err instanceof NodeError && err.status === 404)) throw new Error(`${nodeLabel(url)} does not take this account again (${err.message}), so it is not re-linked. ${ADD_AS_HOME}`);
     }
@@ -1057,7 +1061,7 @@ export class Vault {
     for (const url of nodes) await this.syncAccount(url).catch(() => {});
     const payload = {
       v: 1, n: nodes, o: this.session.acct, os: this.session.signPub, ob: this.session.boxPub, oq: b64url(await sha256(fromB64url(this.session.kemPub))),
-      w: space.membership.owner, s: space.id,
+      w: space.membership.owner, s: space.id, mv: space.membership.version, hm: space.membership.homeMoved || 0, // pins (syncPending)
       i: invite.id, k: invite.secret, r: role, l: space.profile.name || 'a profile', f: this.keyring.name || '', x: invite.expiresAt,
     };
     return { invite, code: b64url(utf8(JSON.stringify(payload))) };
@@ -1102,7 +1106,8 @@ export class Vault {
     const message = { type: 'invite-accept', invite: p.i, space: p.s, ...me, mac };
     const safety = await safetyCode({ acct: p.o, signPub: p.os, boxPub: p.ob }, me);
     this.keyring.pending = [...(this.keyring.pending || []).filter((x) => x.space !== p.s),
-      { space: p.s, owner: p.w || p.o, inviter: p.o, inviterSign: p.os, inviterBox: p.ob, nodes, inviteId: p.i, label: p.l, from: p.f, role: p.r, at: Date.now(), code: safety }];
+      { space: p.s, owner: p.w || p.o, inviter: p.o, inviterSign: p.os, inviterBox: p.ob, nodes, inviteId: p.i, label: p.l, from: p.f, role: p.r, at: Date.now(), code: safety,
+        ...(Number.isSafeInteger(p.mv) && Number.isSafeInteger(p.hm) && { version: p.mv, homeMoved: p.hm }) }];
     await this.persistKeyring();
     let sent = false, lastError;
     for (const url of nodes) {
@@ -1218,7 +1223,9 @@ export class Vault {
     for (const p of [...(this.keyring.pending || [])]) {
       if (!p.nodes.includes(url) || this.spaces.has(p.space)) continue;
       let granted = null;
-      const { membership, problem } = await this.homeDocument(p.space, { owner: p.owner }, new Set([url, ...p.nodes]), async (doc) => {
+      // Pinned to the invite link: an older link follows a home move only to a node it lists.
+      const pins = { owner: p.owner, version: p.version, homeMoved: p.homeMoved ?? Number.MAX_SAFE_INTEGER };
+      const { membership, problem } = await this.homeDocument(p.space, pins, new Set([url, ...p.nodes]), async (doc) => {
         // The person who invited us must hold the keys named in the invite and be allowed to add people.
         const inviter = memberOf(doc, p.inviter);
         if (!inviter || inviter.signPub !== p.inviterSign || inviter.boxPub !== p.inviterBox || ROLES[inviter.role] < ROLES.manager) {

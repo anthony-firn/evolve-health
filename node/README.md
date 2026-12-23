@@ -59,6 +59,10 @@ itself (`--app web`) to avoid the prompt.
 A node for your family can stay `open` on a private Tailscale address. For a node on the public
 internet, use `--registration code` and give the code to the people you host.
 
+Devices register their account again when a node no longer knows it (after a lost disk or a restore), so
+deleting `account/<id>.json` keeps no one out while registration is `open`: the account comes back at its
+next sync. To keep accounts out, use `--registration code` and give the code only to the people you host.
+
 ## What is stored
 
 ```

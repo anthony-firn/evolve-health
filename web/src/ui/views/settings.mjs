@@ -78,8 +78,9 @@ function syncSection(vault) {
       }, { small: true, kind: 'ghost' }) : null);
   };
   // The home node of a profile this account owns lost its data: the owner confirms naming it again (Vault.relinkHome).
-  const lost = [...vault.homeLost].map(([id, { url: home }]) => h('p.callout.warn', icon('alert'),
-    ` Your home node (${nodeLabel(home)}) seems to have lost its data; confirm to re-link it. `,
+  const short = (id) => String(id).slice(0, 8);
+  const lost = [...vault.homeLost].map(([id, { url: home, id: now }]) => h('p.callout.warn', icon('alert'),
+    ` Your home node (${home}) seems to have lost its data; confirm to re-link it (id ${short(vault.space(id)?.membership.homeId)} → ${short(now)}). `,
     button('Re-link', async () => {
       try { await vault.relinkHome(vault.space(id)); toast('Re-linked'); } catch (err) { toast(err.message, 'error'); }
       render();

@@ -194,8 +194,10 @@ once, without waiting for anyone.
 ## Invites
 
 The invite link carries `{ n: nodes, o: inviter, os, ob: inviter keys, oq: SHA-256(inviter kemPub),
-w: owner, s: space, i: id, k: 16-byte secret, r: role, l: profile name, f: inviter name, x: expiry }` in
-the URL fragment. The ML-KEM key itself does not fit the link's QR code: the invited person fetches it with
+w: owner, s: space, mv: membership version, hm: its homeMoved, i: id, k: 16-byte secret, r: role, l: profile
+name, f: inviter name, x: expiry }` in the URL fragment. `mv` and `hm` are the invited person's pins: an older
+document is refused, and a home move is followed only with a higher `homeMoved` (a link without them follows a
+move only to a node it lists). The ML-KEM key itself does not fit the link's QR code: the invited person fetches it with
 `GET /v1/accounts/:o/public` from a node that lists `hybrid-box`, and uses it only if `signPub` and
 `boxPub` match `os` and `ob`, `kemSig` verifies under `os`, and its SHA-256 is `oq` (links made before
 `oq` existed rely on `kemSig` alone). They post `box({ ob, kemPub }, { type: "invite-accept", invite,

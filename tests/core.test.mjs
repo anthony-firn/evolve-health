@@ -1966,7 +1966,7 @@ test('a home node that lost its data: devices register there again, and the owne
     // Not while the account cannot register there (here the node came back needing a registration code).
     await A.wipe({ registration: 'code', registrationCodes: ['not-shared'] });
     await owner.syncAll();
-    assert.match(owner.nodeStatus.get(A.url).error, /no longer knows this account and did not take it again \(This node needs a registration code.*Add as home node/);
+    assert.match(owner.nodeStatus.get(A.url).error, /no longer knows this account and needs a registration code from its operator to take it again\. If it is gone for good, use “Add as home node”/);
     await assert.rejects(owner.relinkHome(profile), /does not take this account again .*Add as home node/);
     // Not to an id another of the profile's nodes reports.
     await A.wipe();
@@ -1983,10 +1983,58 @@ test('a home node that lost its data: devices register there again, and the owne
     await A.wipe();
     await owner.syncAll();
     await assert.rejects(owner.relinkHome(profile), /re-linked less than a day ago/);
+    // A node that is not the home of a profile this account owns: no "Add as home node".
+    await B.wipe({ registration: 'code', registrationCodes: ['not-shared'] });
+    await owner.syncAll();
+    assert.match(owner.nodeStatus.get(B.url).error, /no longer knows this account and needs a registration code from its operator to take it again\.$/);
+    // Only over https (or on this computer): over plain http anyone on the way could give the new id.
+    const plain = 'http://health.example.test';
+    profile.membership = await signMembership(owner.session, { ...structuredClone(profile.membership), nodes: [plain], home: plain });
+    owner.homeLost.set(profile.id, { url: plain, id: randomId(16) });
+    await assert.rejects(owner.relinkHome(profile), /is re-linked only over https/);
   } finally {
     owner.lock();
     for (const n of [A, B]) await n.close();
   }
+});
+
+test('an invitee follows a home move only if it is newer than the invite link: a replayed old move is not followed, nor its node contacted', async () => {
+  await withSecondNode(async (url2) => {
+    const owner = await account('Ida');
+    await owner.addNode(url);
+    await owner.addNode(url2);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Ida' });
+    await sync(owner);
+    // An old move of the owner's, to a node since given up, and then the real one, before the invites.
+    const ghost = 'http://127.0.0.1:9', first = profile.membership;
+    const old = await signMembership(owner.session, { ...structuredClone(first), nodes: [...first.nodes, ghost], home: ghost, homeMoved: first.version });
+    await owner.addNode(url2, { home: true });
+    await sync(owner);
+    for (const link of ['new', 'old']) {
+      const { code } = await owner.createInvite(profile, { role: 'contributor', label: link });
+      const guest = await account(`Gus ${link}`);
+      quiet(guest);
+      await guest.acceptInvite(code);
+      if (link === 'old') { const { version, homeMoved, ...p } = guest.keyring.pending[0]; guest.keyring.pending = [p]; } // from before links had pins
+      const real = guest.client.bind(guest), asked = new Set();
+      guest.client = (u) => {
+        asked.add(u);
+        const c = real(u);
+        return { request: (m, p, o) => (m === 'GET' && p === `/v1/spaces/${profile.id}` && u === url ? Promise.resolve({ membership: old, seq: 0 }) : c.request(m, p, o)), info: () => c.info() };
+      };
+      await guest.syncAll();
+      assert.ok(!asked.has(ghost), `${link} link: the old home is not contacted`);
+      assert.equal(guest.space(profile.id), null);
+      guest.client = real;
+      await owner.syncAll();
+      await owner.approveRequest(owner.requests().find((r) => r.acct === guest.session.acct).id);
+      await owner.syncAll();
+      await guest.syncAll();
+      assert.equal(guest.space(profile.id)?.membership.sig, profile.membership.sig, `${link} link: joined from the home node`);
+      guest.lock();
+    }
+    owner.lock();
+  });
 });
 
 /** A node at a fixed address that can stop, lose everything (and with it its id) or go back to a backup of its data. */
