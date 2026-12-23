@@ -53,6 +53,8 @@ test('the served app carries an exact copy of NOTICE, which holds the notices fo
   assert.equal(await read('web/NOTICE.txt'), notice);
   assert.match(notice, /Copyright \(c\) Project Nayuki/);
   assert.match(notice, /Permission is hereby granted/);
+  // the QR encoder carries the notice itself too, so a copy of the file alone keeps it
+  assert.match(await read('web/src/lib/qr.mjs'), /^\/\/ Derived from Project Nayuki's[\s\S]*?\/\/ Copyright \(c\) Project Nayuki\. \(MIT License\)\n\/\/ https:\/\/www\.nayuki\.io\/page\/qr-code-generator-library\n\/\/\n\/\/ Permission is hereby granted[\s\S]*?\/\/   Software\.\n/);
   // Every locked crate is named with its version, except the module itself, cpufeatures (x86 only)
   // and its libc (aarch64 and loongarch64 only), version_check, which runs at build time only, and the
   // crates no build compiles, which are vendored as their manifest alone (THIRD_PARTY.json).
