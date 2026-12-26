@@ -271,6 +271,23 @@ def main():
             caller.wait_for_selector('.viewer', timeout=15000)
             assert 'Sulfa drugs' in caller.inner_text('.viewer')
 
+            # ---- on a phone, Save and Next are on screen, and the share opens at its heading ----
+            rosa.set_viewport_size({'width': 390, 'height': 844})
+
+            def on_screen(sel):
+                box = rosa.locator(sel).bounding_box()
+                top = rosa.locator('.topbar').bounding_box()['height']
+                return box is not None and box['y'] >= top - 1 and box['y'] + box['height'] <= 844
+
+            rosa.goto(profile_url + '/new/allergy')
+            rosa.wait_for_selector('form.record-form')
+            assert on_screen('form.record-form button[type=submit]'), 'Save is off screen'
+            rosa.goto(profile_url + '/share')
+            rosa.click('.preset:has-text("Pharmacy")')
+            assert on_screen('.share-wizard h1'), 'the share step opened past its heading'
+            assert on_screen('button:has-text("Next: review what to include")'), 'Next is off screen'
+            rosa.set_viewport_size({'width': 1200, 'height': 900})
+
             # ---- imports ----
             if args.fixtures:
                 fx = Path(args.fixtures)

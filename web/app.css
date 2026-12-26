@@ -73,6 +73,10 @@ hr { border: 0; border-top: 1px solid var(--line); margin: .6rem 0; }
 button.link { border: 0; background: none; padding: 0; color: var(--brand); font: inherit; cursor: pointer; text-align: left; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; }
 .actions > :first-child:not(:only-child) { margin-right: auto; }
+/* on a phone, Save or Next stays on screen at the bottom of a long form */
+@media (max-width: 699px) {
+  .sticky-actions { position: sticky; bottom: 0; z-index: 5; margin-left: -16px; margin-right: -16px; padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); background: var(--bg); border-top: 1px solid var(--line); }
+}
 
 /* forms */
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }

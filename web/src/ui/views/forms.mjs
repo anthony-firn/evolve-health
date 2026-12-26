@@ -153,7 +153,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
   h('div.form-grid', rows.map((r) => r.wrap)),
   sensitiveSet,
   error,
-  h('div.actions', button('Cancel', () => { appState.hold = false; history.back(); }), button('Save', null, { kind: 'primary', type: 'submit', iconName: 'check' })));
+  h('div.actions.sticky-actions', button('Cancel', () => { appState.hold = false; history.back(); }), button('Save', null, { kind: 'primary', type: 'submit', iconName: 'check' })));
   queueMicrotask(refresh);
   appState.hold = false;
   const first = rows.find((r) => !r.wrap.hidden)?.wrap.querySelector('input,select,textarea');
@@ -197,7 +197,7 @@ export async function profileForm(app, { kind: kindArg, space } = {}) {
   h('div.form-grid', fields),
   error,
   // A new profile's Cancel goes home: going back could land on the Emergency Kit page again.
-  h('div.actions', button('Cancel', () => { appState.hold = false; if (space) history.back(); else go('#/'); }), button(space ? 'Save' : 'Add', null, { kind: 'primary', type: 'submit', iconName: 'check' })));
+  h('div.actions.sticky-actions', button('Cancel', () => { appState.hold = false; if (space) history.back(); else go('#/'); }), button(space ? 'Save' : 'Add', null, { kind: 'primary', type: 'submit', iconName: 'check' })));
   fields[0]?.querySelector('input')?.setAttribute('autofocus', '');
   return space ? h('div.page-inner', form) : h('div.page.narrow', form);
 }

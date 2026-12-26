@@ -19,7 +19,7 @@ export async function wizard(app, space, query) {
     items: [], profileFields: new Set(), expires: 30, pin: false, pinValue: '', method: nodes.length ? 'hosted' : 'link', node: nodes[0] || null,
   };
   const root = h('div.page-inner.share-wizard');
-  const draw = () => { fill(root, steps(), body()); root.querySelector('[autofocus]')?.focus(); };
+  const draw = () => fill(root, steps(), body());
   const stepNames = [['who', 'Who it’s for'], ['review', 'What to include'], ['how', 'How to send'], ['done', 'Done']];
   const steps = () => h('ol.steps', stepNames.map(([id, label], i) => h('li', { class: state.step === id ? 'current' : stepNames.findIndex((s) => s[0] === state.step) > i ? 'done' : '' }, h('span', String(i + 1)), label)));
 
@@ -29,11 +29,12 @@ export async function wizard(app, space, query) {
     state.profileFields = new Set(preset.profile.filter((k) => space.profile[k]));
     state.ack = false;
     draw();
+    root.querySelector('.preset[aria-pressed=true]')?.focus({ preventScroll: true });
   };
 
   const body = () => {
     if (state.step === 'who') {
-      const recipient = h('input', { type: 'text', value: state.recipient, placeholder: pk === 'pet' ? 'e.g. Happy Tails Boarding' : 'e.g. Dr. Lee, Bright Smile Dental', autofocus: true });
+      const recipient = h('input', { type: 'text', value: state.recipient, placeholder: pk === 'pet' ? 'e.g. Happy Tails Boarding' : 'e.g. Dr. Lee, Bright Smile Dental' });
       const purpose = h('input', { type: 'text', value: state.purpose, placeholder: 'e.g. New patient visit on Dec 3' });
       recipient.addEventListener('input', () => { state.recipient = recipient.value; });
       purpose.addEventListener('input', () => { state.purpose = purpose.value; });
@@ -49,7 +50,7 @@ export async function wizard(app, space, query) {
         state.preset ? h('p.why', icon('chat', { size: 16 }), ' ', state.preset.why) : null,
         h('div.form-grid', field({ label: 'Who will receive it (optional)', hint: 'Printed on the share and inside the file, so a copy that turns up elsewhere shows who it was given to.' }, recipient),
           field({ label: 'Reason (optional)' }, purpose)),
-        h('div.actions', button('Cancel', () => go(`#/p/${space.id}`)), nextBtn));
+        h('div.actions.sticky-actions', button('Cancel', () => go(`#/p/${space.id}`)), nextBtn));
     }
 
     if (state.step === 'review') {
