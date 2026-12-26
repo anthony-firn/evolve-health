@@ -108,6 +108,8 @@ test('"today", a follow-up and a recording\'s file name use the day where the pe
       assert.equal(followUpDate('see you in 2 weeks', new Date('2026-12-26T05:30:00Z')), day === '2026-12-25' ? '2027-01-08' : '2027-01-09', tz);
       assert.equal(followUpDate('come back in a month', '2026-12-20T18:30'), '2027-01-20', tz);
       assert.equal(followUpDate('come back in a month', '2026-12-20'), '2027-01-20', tz);
+      assert.equal(followUpDate('come back in a month', '2019-03'), '2019-04-01', tz);
+      assert.equal(followUpDate('see you in 2 weeks', '2019'), '2019-01-15', tz);
       assert.equal(fmtDate('2019-03'), month(2019, 3), tz);
       assert.equal(fmtDate('2019-01'), month(2019, 1), tz);
       assert.equal(fmtDate('2019'), '2019', tz);

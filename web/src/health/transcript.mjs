@@ -194,7 +194,8 @@ export function followUpDate(text, from = new Date()) {
   const m = /\b(\d+|a|an|one|two|three|four|five|six|eight|ten|twelve)\s+(day|week|month|year)s?\b/i.exec(text);
   if (!m) return '';
   const n = Number(m[1]) || words[m[1].toLowerCase()];
-  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(from) ? `${from}T00:00` : from);
+  // A date without a time, or only a month or a year (from an import), is that day, or its first day, where the person is.
+  const d = new Date(/^\d{4}(-\d{2}){0,2}$/.test(from) ? `${`${from}-01-01`.slice(0, 10)}T00:00` : from);
   const unit = m[2].toLowerCase();
   if (unit === 'day') d.setDate(d.getDate() + n);
   if (unit === 'week') d.setDate(d.getDate() + 7 * n);
