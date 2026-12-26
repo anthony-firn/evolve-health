@@ -78,7 +78,7 @@ export async function render({ keepScroll = false } = {}) {
     console.error(err);
     node = h('div.page', h('h1', 'Something went wrong'), h('p.error', err.message), button('Back to start', () => go('#/'), { kind: 'primary' }));
   }
-  if (token !== renderToken) return;
+  if (token !== renderToken || (keepScroll && app.hold)) return; // a background redraw never replaces what is being typed
   const scroll = window.scrollY;
   const main = document.getElementById('view');
   fill(main, node);
