@@ -12,7 +12,7 @@ export async function view(app, space) {
   const pk = space.membership.kind;
   const root = h('div.stack.importer');
   const paste = h('textarea', { rows: 4, placeholder: 'Or paste a SMART Health Card (shc:/…) or FHIR JSON here' });
-  paste.addEventListener('input', () => { appState.hold = true; }); // a sync redraws the page and would empty the box
+  paste.addEventListener('input', () => { appState.hold = Boolean(paste.value.trim()); }); // a sync redraw would empty the box: held while it has text
   let result = null;
 
   const process = async (inputs) => {

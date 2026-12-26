@@ -185,6 +185,11 @@ def main():
             assert 'Prozac' not in rosa.inner_text('.profile-main'), 'a record was saved behind the lock screen'
             # an import offers "Mark it private" ticked; unticked, the record comes in unmarked
             rosa.goto(profile_url + '/import')
+            # emptied again, the box no longer holds back redraws
+            rosa.fill('.importer textarea', 'x')
+            rosa.fill('.importer textarea', '')
+            rosa.evaluate("import('./src/ui/main.mjs').then(({ app }) => { document.querySelector('.importer textarea').dataset.drawn = 'before'; app.vault.emit('sync'); })")
+            expect(rosa.locator('.importer textarea:not([data-drawn])')).to_have_count(1)
             rosa.fill('.importer textarea', json.dumps({'resourceType': 'Bundle', 'type': 'collection', 'entry': [
                 {'resource': {'resourceType': 'Condition', 'code': {'text': 'Generalized anxiety disorder'}}},
                 {'resource': {'resourceType': 'Condition', 'code': {'text': 'Chlamydial infection'}}}]}))
