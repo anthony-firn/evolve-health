@@ -4,3 +4,4 @@ target/
 evolve-health-data/
 *.tmp
 .DS_Store
+__pycache__/
