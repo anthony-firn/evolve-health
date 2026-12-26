@@ -403,7 +403,7 @@ def main():
             record_therapy()
             rosa.keyboard.press('Escape')
             expect(rosa.locator('.recorder .callout.warn')).to_contain_text('The recording was not saved')
-            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('It is discarded when Evolve Health locks, so download it or try again before then.')
+            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('It is discarded if you leave this page or Evolve Health locks, so download it or try again before then.')
             assert visits() == before, 'a recording was saved after its question was closed'
             with rosa.expect_download() as download:
                 rosa.click('button:has-text("Download the recording")')
@@ -435,6 +435,10 @@ def main():
             rosa.keyboard.press('Escape')
             expect(rosa.locator('.recorder .callout.warn')).to_contain_text('The question about the newer change was closed before it was answered.')
             rosa.evaluate(newer, [pid, False])
+            rosa.goto(therapy)
+            rosa.go_back()  # as the page says, leaving it discarded the recording
+            rosa.wait_for_selector('h1:has-text("Record an appointment")')
+            expect(rosa.locator('.recorder .callout.warn')).to_have_count(0)
             rosa.goto(therapy)
             # a transcript added afterwards asks about its words
             rosa.click('button:has-text("Add a transcript")')
