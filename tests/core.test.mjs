@@ -457,6 +457,47 @@ test('viewers and removed members cannot add records dated after their write acc
   assert.ok(space.get('viewer-before'), 'older documents: a viewer keeps what was written before the last membership change');
 });
 
+/** Holds the next call of `obj[method]` (a method on its prototype) until `gate` settles; resolves once that call has begun. */
+function holdNext(obj, method, gate) {
+  const original = obj[method];
+  return new Promise((begun) => {
+    obj[method] = async function (...args) {
+      delete obj[method]; // only this call waits
+      begun();
+      await gate;
+      return original.apply(this, args);
+    };
+  });
+}
+
+// A record written while the profile key changes (as removing someone does) is sealed with the new key: never left
+// unsaved for want of a key, never labelled with the new epoch but sealed with the old key (which no one could open),
+// and never sealed with the old key, which a removed member holds. Each case holds one step of the write open while
+// the key changes.
+for (const [step, hold] of Object.entries({
+  'importing the key': (profile, gate) => { profile.setKeys(profile.rawKeys); return holdNext(crypto.subtle, 'importKey', gate); },
+  'looking the key up': (profile, gate) => holdNext(profile, 'key', gate),
+  'sealing the record': (profile, gate) => holdNext(crypto.subtle, 'encrypt', gate),
+})) {
+  test(`a record written while the profile key changes is sealed with the new key (key changed while ${step})`, async () => {
+    const vault = await account('Ivy');
+    try {
+      const profile = await vault.createProfile({ kind: 'person', name: 'Ivy' });
+      let release;
+      const gate = new Promise((resolve) => { release = resolve; });
+      const begun = hold(profile, gate);
+      const saving = profile.put('note', { title: step });
+      await begun;
+      await vault.rotateKeys(profile);
+      assert.equal(profile.epoch, 2);
+      release();
+      const rid = await saving;
+      assert.equal((await vault.db.getOps(profile.id)).at(-1).epoch, 2, 'sealed for the new epoch');
+      assert.equal(profile.get(rid)?.data.title, step, 'and readable');
+    } finally { vault.lock(); }
+  });
+}
+
 test('a demoted, then removed, helper keeps their history but cannot add to it', async () => {
   const rue = await account('Rue');
   await rue.addNode(url);

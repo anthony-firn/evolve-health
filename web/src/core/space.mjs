@@ -67,12 +67,13 @@ export class Space {
   setKeys(keys, otherKeys = this.otherKeys) { this.rawKeys = { ...keys }; this.otherKeys = { ...otherKeys }; this.keys = new Map(); }
 
   async key(epoch) {
-    if (!this.keys.has(epoch)) {
+    const keys = this.keys; // stored into and read from the same map, even if setKeys swaps in another meanwhile
+    if (!keys.has(epoch)) {
       const raw = Object.hasOwn(this.rawKeys, epoch) ? this.rawKeys[epoch] : null;
       if (!raw) return null;
-      this.keys.set(epoch, await aesKey(fromB64url(raw)));
+      keys.set(epoch, await aesKey(fromB64url(raw)));
     }
-    return this.keys.get(epoch);
+    return keys.get(epoch);
   }
 
   get epoch() { return this.membership.epoch; }
@@ -164,11 +165,18 @@ export class Space {
     const stored = JSON.parse(json).data;
     const bad = del ? null : readRecord(kind, stored).bad; // no device, this one included, could read it
     if (bad) throw new Error(`Not saved: ${unfit(kind, stored, bad)}.`);
-    const key = await this.key(this.epoch);
-    if (!key) throw new Error('Not saved: this device does not have the profile’s current key yet, so others could not read it. It comes from the owner’s or a manager’s device that has it, at its next sync.');
-    const env = { v: 1, space: this.id, id: randomId(16), epoch: this.epoch, author: this.session.acct };
-    env.c = b64url(await seal(key, pad(utf8(json)), opAad(env)));
-    env.sig = b64url(await sign(this.session.signer, opSigned(env)));
+    // The epoch is read once for both its key and the label. If the key changes while sealing (someone was removed,
+    // and the old key is one they hold), it is sealed again with the new one before anything is stored; each change
+    // takes a new membership document, so this ends.
+    let env;
+    do {
+      const epoch = this.epoch;
+      const key = await this.key(epoch);
+      if (!key) throw new Error('Not saved: this device does not have the profile\u2019s current key yet, so others could not read it. It comes from the owner\u2019s or a manager\u2019s device that has it, at its next sync.');
+      env = { v: 1, space: this.id, id: randomId(16), epoch, author: this.session.acct };
+      env.c = b64url(await seal(key, pad(utf8(json)), opAad(env)));
+      env.sig = b64url(await sign(this.session.signer, opSigned(env)));
+    } while (env.epoch !== this.epoch);
     return env;
   }
 
