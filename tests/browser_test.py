@@ -149,6 +149,14 @@ def main():
             expect(rosa.locator('.row-link:has-text("Sertraline")')).to_be_visible()
             assert rosa.url == profile_url + '/search', rosa.url
             expect(rosa.locator('input[aria-label="Search this profile"]')).to_have_value('Sertraline')
+            # and a lock forgets it
+            rosa.click('button[aria-label=Lock]')
+            rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
+            rosa.click('button:has-text("Unlock")')
+            rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
+            rosa.goto(profile_url + '/search')
+            expect(rosa.locator('input[aria-label="Search this profile"]')).to_have_value('')
+            expect(rosa.locator('.row-link:has-text("Sertraline")')).to_have_count(0)
             # "Not private" beside the categories sets aside the words it was about; a new word asks again
             rosa.goto(profile_url + '/new/condition')
             rosa.fill('input[placeholder="e.g. Asthma"]', 'Hand therapy')

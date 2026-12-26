@@ -15,6 +15,8 @@ import { openMeta } from '../../core/membership.mjs';
 
 // The last search in each profile, kept in memory: in the address bar it would go into the browser's history.
 const searches = new Map();
+/** A lock forgets them: the next unlock, or another account, starts with none. */
+export function forgetSearches() { searches.clear(); }
 
 export async function view(app, space, section, arg, arg2) {
   const kind = space.membership.kind;

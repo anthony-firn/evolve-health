@@ -198,6 +198,7 @@ export function bindVault() {
   app.vault.on((what) => {
     if (what === 'request') toast('Someone accepted an invite and is waiting for your approval');
     if (what === 'joined') toast('Access granted: a shared profile was added');
+    if (what === 'lock') views?.profile.forgetSearches();
     if (what === 'undone') { removal = { acct: app.vault.session.acct, id: app.vault.undone.space.id, accts: app.vault.undone.accts }; offerRemoval(); }
     scheduleRender();
   });
