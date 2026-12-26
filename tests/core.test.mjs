@@ -2527,6 +2527,56 @@ test('Emergency Kit sign-in stops reading a node\u2019s answer once it is larger
   }
 });
 
+/** Argon2id runs while `fn` runs (each instantiates the module and calls eh_argon2id); `fail`: each run returns an error. */
+async function argon2Runs(fn, { fail = false } = {}) {
+  const real = WebAssembly.instantiate;
+  let runs = 0;
+  WebAssembly.instantiate = async (...args) => {
+    const instance = await real.apply(WebAssembly, args);
+    const run = instance.exports?.eh_argon2id;
+    return run ? { exports: { ...instance.exports, eh_argon2id: (...a) => { runs++; return fail ? 1 : run(...a); } } } : instance;
+  };
+  try { await fn(); } finally { WebAssembly.instantiate = real; }
+  return runs;
+}
+
+test('Emergency Kit sign-in stretches the passphrase once per settings, never for a malformed answer, and asks at most 8 nodes', async () => {
+  const phone = await account('Oli');
+  await phone.addNode(url);
+  await sync(phone);
+  const rec = structuredClone(phone.session.record);
+  phone.lock();
+  const fake = http.createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(fake.answer)); });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  const fakeUrl = `http://127.0.0.1:${fake.address().port}`;
+  const kit = (nodes) => parseKit(kitLink('https://example.test/app/', rec, nodes));
+  const signIn = async (nodes) => { const v = await Vault.open({ memory: true }); try { await v.signInWithKit(kit(nodes), passphraseOf('Oli')); return v.session?.acct; } finally { v.lock(); } };
+  const answer = (header) => ({ acct: rec.acct, signPub: rec.signPub, boxPub: rec.boxPub, kdf: rec.kdf, header });
+  try {
+    for (const header of [{ version: rec.header.version + 1, c: 'AAAA' }, { version: 0, c: rec.header.c }, { version: rec.header.version + 1, c: 7 }, { version: rec.header.version + 1, c: `${rec.header.c}!` }]) {
+      fake.answer = answer(header);
+      let error;
+      assert.equal(await argon2Runs(() => signIn([fakeUrl]).catch((err) => { error = err; })), 0, JSON.stringify(header).slice(0, 60));
+      assert.match(error?.message || '', /did not send a keyring/);
+    }
+    // The same version and settings on two nodes, the first not opening: one stretching opens the second.
+    fake.answer = answer({ version: rec.header.version, c: b64url(randomBytes(200)) });
+    let acct;
+    assert.equal(await argon2Runs(async () => { acct = await signIn([fakeUrl, url]); }), 1);
+    assert.equal(acct, rec.acct);
+    // A stretching that fails (not a wrong passphrase) is not run again for the next node with the same settings.
+    let error;
+    assert.equal(await argon2Runs(() => signIn([fakeUrl, url]).catch((err) => { error = err; }), { fail: true }), 1);
+    assert.match(error?.message || '', /Argon2id failed/);
+    const many = Array.from({ length: 10 }, (_, i) => `http://127.0.0.1:${i + 1}`); // nothing listens there
+    assert.deepEqual(kit(many).nodes, many.slice(0, 8), 'a Kit link names at most 8 nodes');
+    await assert.rejects((await Vault.open({ memory: true })).signInWithKit({ ...kit([]), nodes: [...many.slice(0, 8), url] }, passphraseOf('Oli')), /at most 8 nodes/);
+  } finally {
+    fake.closeAllConnections();
+    fake.close();
+  }
+});
+
 /**
  * The owner's phone and laptop, on a profile whose home node is `url`, with a manager and two contributors (helper,
  * other). Nothing syncs by itself (quiet), so each test decides what lands where, and when.

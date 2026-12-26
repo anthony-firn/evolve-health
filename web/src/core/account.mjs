@@ -113,9 +113,30 @@ export async function createAccount({ passphrase, name = '', kdf = ACCOUNT_KDF, 
   return { record, session: await sessionFrom(record, keyring, amk) };
 }
 
-/** Throws DecryptError when the passphrase (or Secret Key) is wrong. */
-export async function unlock(record, passphrase) {
-  const amk = await deriveAccountKey(passphrase, fromB64url(record.secretKey), record.kdf, record.acct);
+/**
+ * Account keys for one passphrase, Secret Key and account, each derived once per key-stretching settings: copies of
+ * the record from several nodes stretch the passphrase once, and a stretching that failed is not run again.
+ */
+export function accountKeys(passphrase, secretKey, acct) {
+  const made = new Map();
+  return (kdf) => {
+    const id = JSON.stringify([kdf?.alg, kdf?.m, kdf?.t, kdf?.p, kdf?.salt]);
+    if (!made.has(id)) made.set(id, deriveAccountKey(passphrase, secretKey, kdf, acct));
+    return made.get(id);
+  };
+}
+
+/**
+ * True when a node's copy of an account record (GET /v1/accounts/:acct/header) has the shape the app reads: public
+ * keys, and a sealed keyring with a version and 28 bytes to 2 MiB of base64url, so a malformed one costs no stretching.
+ */
+export const headerShapeOk = (h) => h !== null && typeof h === 'object' && [h.signPub, h.boxPub].every((k) => typeof k === 'string' && /^[A-Za-z0-9_-]{43}$/.test(k))
+  && Number.isSafeInteger(h.header?.version) && h.header.version >= 1 && typeof h.header.c === 'string' && h.header.c.length >= 38
+  && h.header.c.length <= 2 * 1024 * 1024 && /^[A-Za-z0-9_-]+$/.test(h.header.c);
+
+/** Throws DecryptError when the passphrase (or Secret Key) is wrong. `keyFor`: from accountKeys, to share across copies. */
+export async function unlock(record, passphrase, keyFor = accountKeys(passphrase, fromB64url(record.secretKey), record.acct)) {
+  const amk = await keyFor(record.kdf);
   const keyring = JSON.parse(fromUtf8(await open(amk, fromB64url(record.header.c), headerAad(record.acct, record.header.version))));
   if (keyring.acct !== record.acct) throw new Error('This keyring belongs to a different account');
   const session = await sessionFrom(record, keyring, amk);
@@ -221,6 +242,9 @@ export function kitLink(appUrl, record, nodes = []) {
   return `${appUrl}#kit?${params}`;
 }
 
+/** The most nodes Kit sign-in asks, and a Kit link names (the first ones): more than an account uses. */
+export const KIT_NODES = 8;
+
 export function parseKit(text) {
   const raw = text.trim();
   const query = raw.includes('#kit?') ? raw.split('#kit?')[1] : raw.startsWith('kit?') ? raw.slice(4) : null;
@@ -229,7 +253,7 @@ export function parseKit(text) {
   const acct = params.get('a');
   const secretKey = fromBase32(params.get('k') || '', 16);
   if (!/^[A-Za-z0-9_-]{22}$/.test(acct || '')) throw new Error('The kit link is missing its account ID');
-  return { acct, secretKey: b64url(secretKey), nodes: (params.get('n') || '').split(' ').filter(Boolean) };
+  return { acct, secretKey: b64url(secretKey), nodes: [...new Set((params.get('n') || '').split(' ').filter(Boolean))].slice(0, KIT_NODES) };
 }
 
 // ---- Passphrases ----

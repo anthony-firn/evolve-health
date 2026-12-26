@@ -1,7 +1,11 @@
 // The app's model: accounts on this device, the unlocked session, its profiles and their sync.
 import { b64url, fromB64url, utf8, fromUtf8, randomBytes, randomId, canonicalJSON, equalBytes } from '../lib/bytes.mjs';
 import { hmac, boxFor, unbox, sha256, safetyCode, accountIdFor, DecryptError } from '../lib/crypto.mjs';
-import { createAccount, unlock, saveKeyring, openHeader, mergeKeyrings, adoptKeyring, migrateKeyring, nodeAuthToken, nodeAuthHash, changePassphrase, keepDecided, DECIDED_DAYS } from './account.mjs';
+import {
+  createAccount, unlock, accountKeys, headerShapeOk, saveKeyring, openHeader, mergeKeyrings, adoptKeyring, migrateKeyring, nodeAuthToken, nodeAuthHash, changePassphrase,
+  keepDecided, DECIDED_DAYS, KIT_NODES,
+} from './account.mjs';
+import { checkKdf } from '../lib/kdf.mjs';
 import { MemoryDB } from './db.mjs';
 import { Space, Clock } from './space.mjs';
 import {
@@ -220,14 +224,19 @@ export class Vault {
    */
   async signInWithKit({ acct, secretKey, nodes }, passphrase, { wait = 15000 } = {}) {
     if (!nodes.length) throw new Error('Add the address of a node that holds this account');
+    if (nodes.length > KIT_NODES) throw new Error(`Kit sign-in asks at most ${KIT_NODES} nodes: leave some out.`);
     const token = await nodeAuthToken(fromB64url(secretKey), acct);
+    const keyFor = accountKeys(passphrase, fromB64url(secretKey), acct); // one stretching per settings, across nodes
     const answers = await Promise.allSettled(nodes.map(async (url) => {
       const node = new NodeClient(normalizeNodeUrl(url));
       const h = await node.request('GET', `/v1/accounts/${acct}/header`, { bearer: token, signal: AbortSignal.timeout(wait), maxBytes: HEADER_BYTES });
+      // Checked before any stretching: an answer of the wrong shape, or with settings an account is never made with, is no keyring.
+      if (!headerShapeOk(h)) throw new Error(`${nodeLabel(node.url)} did not send a keyring`);
       if (await accountIdFor(fromB64url(h.signPub)) !== acct) throw new Error('Node returned a different account');
+      checkKdf(h.kdf);
       return { url: node.url, h };
     }));
-    const version = ({ h }) => (Number.isSafeInteger(h.header?.version) ? h.header.version : -1);
+    const version = ({ h }) => h.header.version;
     const found = answers.filter((a) => a.status === 'fulfilled').map((a) => a.value).sort((x, y) => version(y) - version(x)); // ties: Kit order
     const newest = found.filter((a) => version(a) === version(found[0]));
     let lastError = answers.filter((a) => a.status === 'rejected').pop()?.reason;
@@ -237,7 +246,7 @@ export class Vault {
       // The key the node publishes for this account, so a keyring that lost it is noticed (see readyKem).
       if (await validKem(acct, h.signPub, h.kemPub, h.kemSig).catch(() => false)) Object.assign(record, { kemPub: h.kemPub, kemSig: h.kemSig });
       let session;
-      try { session = await unlock(record, passphrase); } catch (err) {
+      try { session = await unlock(record, passphrase, keyFor); } catch (err) {
         if (err instanceof DecryptError) refused.push(nodeLabel(url)); else lastError = err;
         continue;
       }
