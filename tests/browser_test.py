@@ -103,6 +103,11 @@ def main():
             expect(rosa.locator('h1')).to_have_text('Add yourself')
             expect(rosa.locator('.add-options button[aria-pressed=true]')).to_have_text('Me')
             expect(rosa.locator('.add-options button:has-text("A pet")')).to_be_visible()
+            # it opens at the top, not on the name field past the choice; after a choice, focus stays on it
+            expect(rosa.locator('form .callout.ok')).to_be_focused()
+            rosa.click('.add-options button:has-text("A pet")')
+            expect(rosa.locator('h1')).to_have_text('Add a pet')
+            expect(rosa.locator('.add-options button[aria-pressed=true]')).to_be_focused()
             rosa.click('button:has-text("Cancel")')
             rosa.wait_for_selector('.add-card')
             # the home screen says who can see the records and leads to the erase control
@@ -133,6 +138,80 @@ def main():
             expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
             rosa.click('dialog button:has-text("Mark it private")')
             rosa.wait_for_selector('h1:has-text("Sertraline")')
+            expect(rosa.locator('.callout.private')).to_contain_text('Mental health')
+            # "Not private" beside the categories sets aside the words it was about; a new word asks again
+            rosa.goto(profile_url + '/new/condition')
+            rosa.fill('input[placeholder="e.g. Asthma"]', 'Hand therapy')
+            expect(rosa.locator('.suggest')).to_contain_text('This may be about mental health.')
+            rosa.click('.suggest button:has-text("Not private")')
+            expect(rosa.locator('.suggest')).to_have_text('')
+            rosa.fill('form.record-form textarea', 'Started sertraline for depression')
+            expect(rosa.locator('.suggest')).to_contain_text('This may be about mental health.')
+            # the question opens on its heading, so a second Enter does not answer it; Escape goes back to the form
+            rosa.press('input[placeholder="e.g. Asthma"]', 'Enter')
+            expect(rosa.locator('dialog h2')).to_be_focused()
+            rosa.keyboard.press('Enter')
+            expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            rosa.keyboard.press('Escape')
+            expect(rosa.locator('dialog')).to_have_count(0)
+            expect(rosa.locator('input[placeholder="e.g. Asthma"]')).to_have_value('Hand therapy')
+            rosa.click('form.record-form button[type=submit]')
+            rosa.click('dialog button:has-text("Not private")')
+            rosa.wait_for_selector('h1:has-text("Hand therapy")')
+            assert rosa.locator('.callout.private').count() == 0, 'saved as private after "Not private"'
+            # an edit asks only about words the saved version did not have
+            rosa.click('.record button:has-text("Edit")')
+            rosa.fill('form.record-form textarea', 'Started sertraline for depression. PrEP refill next week.')
+            rosa.click('form.record-form button[type=submit]')
+            expect(rosa.locator('dialog')).to_contain_text('It may be about HIV and STIs.')
+            rosa.click('dialog button:has-text("Mark it private")')
+            rosa.wait_for_selector('h1:has-text("Hand therapy")')
+            expect(rosa.locator('.callout.private')).to_have_text('Private: HIV and STIs. Never preselected when you share.')
+            # a question does not stay open over the lock screen, and nothing it asked about is saved
+            rosa.goto(profile_url + '/new/medication')
+            rosa.fill('input[placeholder="e.g. Lisinopril"]', 'Prozac')
+            rosa.click('form.record-form button[type=submit]')
+            expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            rosa.evaluate("import('./src/ui/main.mjs').then((m) => m.lockNow())")
+            expect(rosa.locator('dialog')).to_have_count(0)
+            rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
+            rosa.click('button:has-text("Unlock")')
+            rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
+            rosa.goto(profile_url + '/k/medication')
+            rosa.wait_for_selector('.row-link')
+            assert 'Prozac' not in rosa.inner_text('.profile-main'), 'a record was saved behind the lock screen'
+            # an import offers "Mark it private" ticked; unticked, the record comes in unmarked
+            rosa.goto(profile_url + '/import')
+            rosa.fill('.importer textarea', json.dumps({'resourceType': 'Bundle', 'type': 'collection', 'entry': [
+                {'resource': {'resourceType': 'Condition', 'code': {'text': 'Generalized anxiety disorder'}}},
+                {'resource': {'resourceType': 'Condition', 'code': {'text': 'Chlamydial infection'}}}]}))
+            rosa.click('button:has-text("Read pasted text")')
+            rosa.wait_for_selector('text=Review the import')
+            expect(rosa.locator('.importer li:has-text("Generalized anxiety") label.check.small')).to_contain_text('Mark it private: Mental health')
+            unticked = rosa.locator('.importer li:has-text("Chlamydial infection") label.check.small')
+            expect(unticked).to_contain_text('Mark it private: HIV and STIs')
+            unticked.locator('input').uncheck()
+            rosa.click('button:has-text("Import 2 records")')
+            rosa.wait_for_selector('h1:has-text("Timeline")', timeout=20000)
+            for name, private in [('Generalized anxiety disorder', 'Mental health'), ('Chlamydial infection', None)]:
+                rosa.goto(profile_url + '/k/condition')
+                rosa.click(f'.row-link:has-text("{name}")')
+                rosa.wait_for_selector(f'h1:has-text("{name}")')
+                if private:
+                    expect(rosa.locator('.callout.private')).to_contain_text(private)
+                else:
+                    assert rosa.locator('.callout.private').count() == 0, f'{name} was marked private after unticking'
+            # recording a "Therapy or counseling" appointment asks the same question
+            rosa.goto(profile_url + '/record')
+            rosa.select_option('.form-grid select', 'Therapy or counseling')
+            rosa.check('.consent input[type=checkbox]')
+            rosa.click('button:has-text("Start recording")')
+            rosa.wait_for_selector('text=Mark a moment')
+            rosa.wait_for_timeout(1200)
+            rosa.click('button:has-text("Stop and save")')
+            expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            rosa.click('dialog button:has-text("Mark it private")')
+            rosa.wait_for_selector('.recording', timeout=15000)
             expect(rosa.locator('.callout.private')).to_contain_text('Mental health')
 
             # ---- adds a node, invites Sam ----
@@ -199,7 +278,7 @@ def main():
             sync(sam)
             sync(rosa)
             rosa.goto(profile_url + '/k/visit')
-            rosa.click('.row-link >> nth=0')
+            rosa.click('.row-link:has-text("Primary care")')
             rosa.wait_for_selector('.recording')
             assert 'Last changed by Sam' in rosa.inner_text('.record'), rosa.inner_text('.record')
             rosa.click('.recording button:has-text("Play recording")')
@@ -228,8 +307,10 @@ def main():
 
             # ---- hosted pharmacy share, opened by someone without an account, then withdrawn ----
             rosa.goto(profile_url + '/share')
+            expect(rosa.locator('.share-wizard h1')).to_be_focused()
             rosa.click('.preset:has-text("Pharmacy")')
             rosa.click('text=Next: review what to include')
+            expect(rosa.locator('.share-wizard h1')).to_be_focused()
             rosa.click('text=Next: how to send')
             expect(rosa.locator('.method:has-text("Link and QR code")')).to_contain_text('localhost')
             rosa.click('button:has-text("Create share")')
@@ -293,6 +374,19 @@ def main():
             rosa.click('.preset:has-text("Pharmacy")')
             assert on_screen('.share-wizard h1'), 'the share step opened past its heading'
             assert on_screen('button:has-text("Next: review what to include")'), 'Next is off screen'
+            # at 200% zoom on that phone, tabbing never leaves the focused field under the top bar or the Save bar
+            rosa.set_viewport_size({'width': 195, 'height': 422})
+            rosa.goto(profile_url + '/new/medication')
+            rosa.wait_for_selector('form.record-form')
+            rosa.focus('input[placeholder="e.g. Lisinopril"]')
+            for _ in range(16):
+                rosa.keyboard.press('Tab')
+                at = rosa.evaluate("""() => {
+                  const el = document.activeElement, r = el.getBoundingClientRect();
+                  return { what: el.outerHTML.slice(0, 80), top: r.top, bottom: r.bottom, inBar: !!el.closest('.sticky-actions'),
+                    below: document.querySelector('.topbar').getBoundingClientRect().bottom, above: document.querySelector('.sticky-actions').getBoundingClientRect().top };
+                }""")
+                assert at['inBar'] or (at['top'] >= at['below'] - 1 and at['bottom'] <= at['above'] + 1), at
             rosa.set_viewport_size({'width': 1200, 'height': 900})
 
             # ---- imports ----
