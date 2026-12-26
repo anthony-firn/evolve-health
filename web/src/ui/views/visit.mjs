@@ -137,7 +137,9 @@ export async function recorder(app, space, rid) {
         const minutes = autoLockMinutes() * SAVING_GRACE;
         const note = minutes > 0 ? `If you leave this unanswered for ${plural(minutes, 'minute')}, Evolve Health locks and the recording is discarded.` : null;
         try {
-          if (existing && !(await saveOverOk(space, existing.rid, note))) throw new Error('You chose to keep the newer change to this appointment.');
+          const over = existing ? await saveOverOk(space, existing.rid, note) : true;
+          if (over === undefined) throw new Error('The question about the newer change was closed before it was answered.');
+          if (!over) throw new Error('You chose to keep the newer change to this appointment.');
           const base = existing ? structuredClone(space.get(existing.rid).data) : {
             date: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16), status: 'finished', ...setup,
           };

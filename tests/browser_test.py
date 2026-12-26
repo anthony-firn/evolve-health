@@ -371,6 +371,22 @@ def main():
             rosa.wait_for_selector('.recording', timeout=15000)
             expect(rosa.locator('.callout.private')).to_contain_text('Mental health')
             assert visits() == before + 1
+            # closing the question about a newer change with Escape says so, rather than that she kept the newer change
+            therapy = rosa.url
+            newer = "([id, yes]) => import('./src/ui/main.mjs').then(({ app }) => { const s = app.vault.space(id); if (yes) s.hasUnread = () => true; else delete s.hasUnread; })"
+            rosa.evaluate(newer, [pid, True])
+            rosa.goto(profile_url + '/record/' + therapy.split('/r/')[1])
+            rosa.check('.consent input[type=checkbox]')
+            rosa.click('button:has-text("Start recording")')
+            rosa.wait_for_selector('text=Mark a moment')
+            rosa.wait_for_timeout(1200)
+            rosa.click('button:has-text("Stop and save")')
+            expect(rosa.locator('dialog')).to_contain_text('Save over a newer change?')
+            expect(rosa.locator('dialog')).to_contain_text('If you leave this unanswered for 30 minutes, Evolve Health locks and the recording is discarded.')
+            rosa.keyboard.press('Escape')
+            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('The question about the newer change was closed before it was answered.')
+            rosa.evaluate(newer, [pid, False])
+            rosa.goto(therapy)
             # a transcript added afterwards asks about its words
             rosa.click('button:has-text("Add a transcript")')
             rosa.fill('dialog textarea', 'Take 2 tablets of Truvada every morning.\nRest and drink plenty of fluids.')
