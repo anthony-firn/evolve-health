@@ -18,6 +18,9 @@
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
+/* the sticky top bar, and the sticky Save, Next or review bar at the bottom, never cover the field that has focus
+   (WCAG 2.4.11); the bottom allows for that bar wrapping to two rows on a narrow screen or at 200% zoom */
+html { scroll-padding-top: 5rem; scroll-padding-bottom: calc(10rem + env(safe-area-inset-bottom)); }
 body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
 a { color: var(--brand); }
 a:hover { color: var(--brand-2); }

@@ -181,6 +181,9 @@ export async function profileForm(app, { kind: kindArg, space } = {}) {
   });
   const error = h('p.error', { role: 'alert' });
   const first = q.get('first') === '1';
+  const welcome = first ? h('div.callout.ok', { tabindex: '-1' }, icon('check'), h('div', h('strong', 'Kit saved. Now add your first profile.'), h('p', 'Start with yourself, someone you care for, or a pet. You can add more later.'))) : null;
+  const choices = first ? addOptions(kind === 'pet' ? 'pet' : q.get('self') ? 'self' : 'person') : null;
+  const chose = first && document.activeElement?.closest?.('.add-options'); // the page before this one, still on screen
   const form = h('form.stack', {
     onSubmit: async (e) => {
       e.preventDefault();
@@ -198,14 +201,17 @@ export async function profileForm(app, { kind: kindArg, space } = {}) {
       } catch (err) { error.textContent = err.message; }
     },
   },
-  first ? h('div.callout.ok', icon('check'), h('div', h('strong', 'Kit saved. Now add your first profile.'), h('p', 'Start with yourself, someone you care for, or a pet. You can add more later.'))) : null,
-  first ? addOptions(kind === 'pet' ? 'pet' : q.get('self') ? 'self' : 'person') : null,
+  welcome,
+  choices,
   h('h1', space ? 'Edit details' : kind === 'pet' ? 'Add a pet' : q.get('self') ? 'Add yourself' : 'Add a person'),
   kind === 'person' && !space && !q.get('self') ? h('p.muted', 'For a child, a parent you help care for, or anyone whose records you keep. If they want their own vault, they can create one and invite you instead.') : null,
   h('div.form-grid', fields),
   error,
   // A new profile's Cancel goes home: going back could land on the Emergency Kit page again.
   h('div.actions.sticky-actions', button('Cancel', () => { appState.hold = false; if (space) history.back(); else go('#/'); }), button(space ? 'Save' : 'Add', null, { kind: 'primary', type: 'submit', iconName: 'check' })));
-  fields[0]?.querySelector('input')?.setAttribute('autofocus', '');
+  // The first profile opens at the top, so "Who is this profile for?" is not skipped; after a choice, focus stays on it.
+  if (!first) fields[0]?.querySelector('input')?.setAttribute('autofocus', '');
+  else if (chose) choices.querySelector('[aria-pressed=true]')?.setAttribute('autofocus', '');
+  else welcome.setAttribute('autofocus', '');
   return space ? h('div.page-inner', form) : h('div.page.narrow', form);
 }

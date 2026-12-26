@@ -116,6 +116,15 @@ export function lockNow(reason) {
   go('#/');
 }
 
+// ---- a field reached with Tab is never left under the sticky top bar or the sticky Save or Next bar (WCAG 2.4.11) ----
+// app.css sets scroll-padding for this, but Chrome does not scroll for Tab when the field is already partly on screen.
+let tabbing = false;
+addEventListener('keydown', (e) => { tabbing = e.key === 'Tab'; }, true);
+addEventListener('pointerdown', () => { tabbing = false; }, true);
+addEventListener('focusin', (e) => {
+  if (tabbing && e.target instanceof Element && !e.target.closest('.topbar, .sticky-actions, .sticky-bar, dialog')) e.target.scrollIntoView({ block: 'nearest' });
+});
+
 // ---- auto-lock after inactivity ----
 let lastActive = Date.now();
 for (const ev of ['pointerdown', 'keydown', 'scroll', 'touchstart']) addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true });

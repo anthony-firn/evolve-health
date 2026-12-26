@@ -19,7 +19,15 @@ export async function wizard(app, space, query) {
     items: [], profileFields: new Set(), expires: 30, pin: false, pinValue: '', method: nodes.length ? 'hosted' : 'link', node: nodes[0] || null,
   };
   const root = h('div.page-inner.share-wizard');
-  const draw = () => fill(root, steps(), body());
+  let shown = null; // the step on screen: its heading takes focus when the share opens and when the step changes
+  const draw = () => {
+    fill(root, steps(), body());
+    const head = root.querySelector('h1');
+    head?.setAttribute('tabindex', '-1');
+    if (!root.isConnected) head?.setAttribute('autofocus', ''); // render() focuses it once the share is on screen
+    else if (shown !== state.step) head?.focus();
+    shown = state.step;
+  };
   const stepNames = [['who', 'Who it’s for'], ['review', 'What to include'], ['how', 'How to send'], ['done', 'Done']];
   const steps = () => h('ol.steps', stepNames.map(([id, label], i) => h('li', { class: state.step === id ? 'current' : stepNames.findIndex((s) => s[0] === state.step) > i ? 'done' : '' }, h('span', String(i + 1)), label)));
 
