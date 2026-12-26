@@ -5,20 +5,26 @@ import { passphraseStrength, unlock as unlockRecord } from '../../core/account.m
 import { nodeLabel, BROWSER_NODE } from '../../core/sync.mjs';
 import { toBundle } from '../../health/fhir.mjs';
 
+/** Who can see the records and the way to erase them, where people look for it: the home screen and the badge's page. */
+export const whoCanSee = () => h('p.notice', icon('lock', { size: 16 }), h('span',
+  'Only you can open your records, with your passphrase. Other people see them only if you invite them to a profile or share records with them. ',
+  h('a', { href: '#/settings/erase' }, 'How to erase everything')));
+
 export async function view(app, section) {
   const vault = app.vault;
   const kr = vault.keyring;
+  const tab = section === 'erase' ? 'account' : section || 'account'; // "erase" opens Account at the erase control
   const nav = h('nav.tabs', [['account', 'Account'], ['sync', 'Sync and devices'], ['data', 'Export and backup'], ['about', 'About']].map(([id, label]) =>
-    h('a', { href: `#/settings/${id}`, 'aria-current': (section || 'account') === id ? 'page' : undefined }, label)));
+    h('a', { href: `#/settings/${id}`, 'aria-current': tab === id ? 'page' : undefined }, label)));
   let body;
-  if (section === 'sync') body = syncSection(vault);
-  else if (section === 'data') body = dataSection(vault);
-  else if (section === 'about') body = aboutSection();
-  else body = accountSection(vault, kr);
+  if (tab === 'sync') body = syncSection(vault);
+  else if (tab === 'data') body = dataSection(vault);
+  else if (tab === 'about') body = aboutSection();
+  else body = accountSection(vault, kr, section === 'erase');
   return h('div.page.settings', h('h1', 'Settings'), nav, body);
 }
 
-function accountSection(vault, kr) {
+function accountSection(vault, kr, toErase) {
   const name = h('input', { type: 'text', value: kr.name || '', maxlength: 60 });
   name.addEventListener('input', () => { appState.hold = true; });
   const autolock = h('select', [[1, '1 minute'], [5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, '1 hour'], [0, 'Never (not recommended)']].map(([v, l]) => h('option', { value: v, selected: (kr.prefs?.autoLockMinutes ?? 10) === v }, l)));
@@ -43,7 +49,7 @@ function accountSection(vault, kr) {
         current.value = next.value = '';
         toast('Passphrase changed. Other devices will ask for the new one.');
       }, { iconName: 'key' })),
-    h('section.panel.danger-zone', h('h2', 'This browser'),
+    h('section.panel.danger-zone', h('h2', { id: 'erase', tabindex: '-1', autofocus: toErase }, 'This browser'),
       h('p', 'Removing your vault from this browser erases its local copy. If you use a sync node, you can sign in again with your Emergency Kit.'),
       h('div.row',
         button('Remove my vault from this browser', async () => {
@@ -86,6 +92,7 @@ function syncSection(vault) {
       render();
     }, { small: true })));
   return h('div.stack',
+    whoCanSee(),
     h('section.panel', h('h2', 'Sync nodes'), lost,
       h('p', 'A node stores encrypted copies of your profiles so your phone, computer and caregivers stay in sync, and so a lost device doesn’t lose your records. It cannot read them, though it can see metadata such as which accounts share a profile and when it changes. Use one you run or trust; add more than one for extra safety.'),
       nodes.length ? h('ul.list', nodes.map((n) => row(n, true))) : h('p.muted', 'None. Your records are only in this browser.'),

@@ -104,6 +104,12 @@ def main():
             expect(rosa.locator('.add-options button:has-text("A pet")')).to_be_visible()
             rosa.click('button:has-text("Cancel")')
             rosa.wait_for_selector('.add-card')
+            # the home screen says who can see the records and leads to the erase control
+            expect(rosa.locator('.notice')).to_contain_text('Only you can open your records')
+            rosa.click('text=How to erase everything')
+            expect(rosa.locator('#erase')).to_be_focused()
+            expect(rosa.locator('button:has-text("Erase everything in this browser")')).to_be_visible()
+            rosa.goto(base + '#/')
             rosa.click('.add-card button:has-text("Me")')
             rosa.fill('.form-grid input >> nth=0', 'Rosa Rivera')
             rosa.fill('input[type=date] >> nth=0', '1951-02-03')

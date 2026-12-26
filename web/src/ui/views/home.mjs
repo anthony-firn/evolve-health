@@ -4,6 +4,7 @@ import { go } from '../main.mjs';
 import { ageFrom, isActive } from '../../health/model.mjs';
 import { ROLE_INFO } from '../../core/membership.mjs';
 import { requestCard } from './access.mjs';
+import { whoCanSee } from './settings.mjs';
 
 export function avatar(profile, kind, size = '') {
   const name = profile.name || '?';
@@ -63,6 +64,7 @@ export async function view(app) {
     !vault.nodesInUse().length && profiles.length ? h('div.callout.info', icon('cloud'), h('div',
       h('strong', 'Your records are only in this browser.'),
       h('p', 'Add a sync node to use them on your phone and computer, keep an encrypted copy if this device is lost, and invite caregivers. You can run your own node or use one someone you trust runs.'),
-      button('Set up sync', () => go('#/settings/sync'), { small: true }))) : null);
+      button('Set up sync', () => go('#/settings/sync'), { small: true }))) : null,
+    whoCanSee());
 }
 
