@@ -191,7 +191,7 @@ def main():
             rosa.evaluate("import('./src/ui/main.mjs').then(({ app }) => { document.querySelector('.importer textarea').dataset.drawn = 'before'; app.vault.emit('sync'); })")
             expect(rosa.locator('.importer textarea:not([data-drawn])')).to_have_count(1)
             rosa.fill('.importer textarea', json.dumps({'resourceType': 'Bundle', 'type': 'collection', 'entry': [
-                {'resource': {'resourceType': 'Condition', 'code': {'text': 'Generalized anxiety disorder'}}},
+                {'resource': {'resourceType': 'Condition', 'code': {'text': 'Generalized anxiety disorder'}, 'onsetDateTime': '2019-03'}},
                 {'resource': {'resourceType': 'Condition', 'code': {'text': 'Chlamydial infection'}}}]}))
             # a background sync while text is in the box does not redraw the page and empty it
             rosa.evaluate("import('./src/ui/main.mjs').then(({ app }) => { app.vault.emit('sync'); return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); })")
@@ -212,6 +212,14 @@ def main():
                     expect(rosa.locator('.callout.private')).to_contain_text(private)
                 else:
                     assert rosa.locator('.callout.private').count() == 0, f'{name} was marked private after unticking'
+            # an edit keeps a month the import gave, unless a day is chosen
+            rosa.goto(profile_url + '/k/condition')
+            rosa.click('.row-link:has-text("Generalized anxiety disorder")')
+            rosa.click('.record button:has-text("Edit")')
+            expect(rosa.locator('form.record-form')).to_contain_text('Recorded as Mar 2019. Leave it empty to keep that, or choose a day.')
+            rosa.click('form.record-form button[type=submit]')
+            rosa.wait_for_selector('h1:has-text("Generalized anxiety disorder")')
+            assert rosa.evaluate("(id) => import('./src/ui/main.mjs').then(({ app }) => app.vault.space(id).list('condition').find((c) => c.data.name === 'Generalized anxiety disorder').data.onset)", pid) == '2019-03'
             # recording a "Therapy or counseling" appointment asks the same question
             def visits():
                 return rosa.evaluate("(id) => import('./src/ui/main.mjs').then(({ app }) => app.vault.space(id).list('visit').length)", pid)
@@ -240,7 +248,8 @@ def main():
             assert visits() == before, 'a recording was saved after its question was closed'
             with rosa.expect_download() as download:
                 rosa.click('button:has-text("Download the recording")')
-            assert download.value.suggested_filename.startswith('appointment-'), download.value.suggested_filename
+            day = rosa.evaluate("import('./src/health/model.mjs').then((m) => m.localDay())")
+            assert re.fullmatch(f'appointment-{day}\\.(webm|m4a|ogg)', download.value.suggested_filename), download.value.suggested_filename
             # leaving the page while it asks comes back to the recording
             rosa.click('button:has-text("Try again")')
             expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')

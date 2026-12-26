@@ -2,7 +2,7 @@
 import { fill, h, icon, button, field, toast, clear, confirmDialog, modal, pickFiles, readFileBytes, downloadBlob } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
 import { VISIT_TYPES, fmtDate, plural, unaskedSensitive, sensitiveWords } from '../../health/model.mjs';
-import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech } from '../recorder.mjs';
+import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech, recordingName } from '../recorder.mjs';
 import { parseTranscript, highlights, fmtClock, followUpDate, HIGHLIGHT_LIMIT } from '../../health/transcript.mjs';
 import { fromUtf8 } from '../../lib/bytes.mjs';
 import { saveOverOk, askPrivate, newRecord } from './forms.mjs';
@@ -110,7 +110,7 @@ export async function recorder(app, space, rid) {
       if (!save) { appState.recording = false; rec.cancel(); go(`#/p/${space.id}`); return; }
       fill(root, h('div.spinner', h('span.dot'), h('span', 'Encrypting the recording…')));
       const audio = await rec.stop();
-      const name = `appointment-${new Date().toISOString().slice(0, 10)}.${audio.type.includes('mp4') ? 'm4a' : audio.type.includes('ogg') ? 'ogg' : 'webm'}`;
+      const name = recordingName(audio.type);
       const here = location.hash;
       const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message))),
         h('div.actions', button('Download the recording', () => downloadBlob(new Blob([audio.bytes], { type: audio.type }), name)), button('Try again', store, { kind: 'primary' })));

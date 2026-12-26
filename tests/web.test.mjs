@@ -6,6 +6,7 @@ import vm from 'node:vm';
 import { inlineType } from '../web/src/ui/dom.mjs';
 import { fmtDate, plural, localDay } from '../web/src/health/model.mjs';
 import { fromResources } from '../web/src/health/fhir.mjs';
+import { recordingName } from '../web/src/ui/recorder.mjs';
 import { APP_CSP } from '../node/server.mjs';
 
 test('attachments open in a tab only as types that cannot run script', () => {
@@ -92,7 +93,7 @@ test('every date the interface shows goes through fmtDate, and counts are writte
   assert.equal(plural(3, 'entry', 'entries'), '3 entries');
 });
 
-test('"today" is the day where the person is, and a month or a year from an import is shown as given, in any time zone', () => {
+test('"today" and a recording\'s file name use the day where the person is, and a month or a year from an import is shown as given, in any time zone', () => {
   const zone = process.env.TZ;
   const month = (y, m) => new Date(y, m - 1, 15).toLocaleDateString(undefined, { year: 'numeric', month: 'short' });
   try {
@@ -100,6 +101,8 @@ test('"today" is the day where the person is, and a month or a year from an impo
     for (const [tz, day] of [['America/Los_Angeles', '2026-12-25'], ['Pacific/Auckland', '2026-12-26']]) {
       process.env.TZ = tz;
       assert.equal(localDay(new Date('2026-12-26T05:30:00Z')), day, tz);
+      assert.equal(recordingName('audio/webm', new Date('2026-12-26T05:30:00Z')), `appointment-${day}.webm`, tz);
+      assert.equal(recordingName('audio/mp4', new Date('2026-12-26T05:30:00Z')), `appointment-${day}.m4a`, tz);
       assert.equal(fmtDate('2019-03'), month(2019, 3), tz);
       assert.equal(fmtDate('2019-01'), month(2019, 1), tz);
       assert.equal(fmtDate('2019'), '2019', tz);

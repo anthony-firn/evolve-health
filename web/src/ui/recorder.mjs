@@ -6,7 +6,12 @@
 // internally. Ordinary Web Speech recognition sends audio to the browser maker's servers, so
 // Evolve Health never falls back to it.
 
+import { localDay } from '../health/model.mjs';
+
 const TYPES = ['audio/webm;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp4', 'audio/ogg;codecs=opus', 'audio/webm'];
+
+/** The file name of a recording of `type` made at `when`, named for the day where the person is. */
+export const recordingName = (type, when = new Date()) => `appointment-${localDay(when)}.${type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'}`;
 
 export const canRecord = () => typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
 
