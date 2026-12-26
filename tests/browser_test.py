@@ -106,7 +106,7 @@ def main():
             rosa.click('button:has-text("Cancel")')
             rosa.wait_for_selector('.add-card')
             # the home screen says who can see the records and leads to the erase control
-            expect(rosa.locator('.notice')).to_contain_text('Only you can open your records')
+            expect(rosa.locator('.notice')).to_contain_text('Your records open with your passphrase on this device. Other people see them only if you, or someone you gave access to a profile, invites them')
             rosa.click('text=How to erase everything')
             expect(rosa.locator('#erase')).to_be_focused()
             expect(rosa.locator('button:has-text("Erase everything in this browser")')).to_be_visible()

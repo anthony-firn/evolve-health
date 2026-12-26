@@ -7,7 +7,9 @@ import { toBundle } from '../../health/fhir.mjs';
 
 /** Who can see the records and the way to erase them, where people look for it: the home screen and the badge's page. */
 export const whoCanSee = () => h('p.notice', icon('lock', { size: 16 }), h('span',
-  'Only you can open your records, with your passphrase. Other people see them only if you invite them to a profile or share records with them. ',
+  'Your records open with your passphrase on this device. Other people see them only if you, or someone you gave access to a profile, invites them or shares records with them. '
+    + 'Anyone holding a share, with its PIN or code if it has one, can open it. A profile someone else shares with you is open to everyone who has access to it. '
+    + 'Sync nodes keep encrypted copies they cannot read. ',
   h('a', { href: '#/settings/erase' }, 'How to erase everything')));
 
 export async function view(app, section) {
