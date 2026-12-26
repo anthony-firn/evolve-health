@@ -21,11 +21,12 @@ addEventListener('hashchange', () => {
 
 /**
  * Save a change to an appointment; a save that fails says why and changes nothing. As an edit does, it first asks
- * about a private topic when the change brings words that `seen` (the saved version's, as "category:word") lacks.
+ * about a private topic when the change (`about`, all of it unless only a part is new) brings words that `seen` (the
+ * saved version's, as "category:word") lacks.
  */
-async function saveVisit(space, d, rid, done, seen = sensitiveWords('visit', space.get(rid).data)) {
+async function saveVisit(space, d, rid, done, { seen = sensitiveWords('visit', space.get(rid).data), about = d } = {}) {
   if (space.membership.kind === 'person') {
-    const ask = unaskedSensitive('visit', d, d.sensitive, seen);
+    const ask = unaskedSensitive('visit', about, d.sensitive, seen);
     const yes = ask.length ? await askPrivate(ask) : false;
     if (yes === undefined) return;
     if (yes) d.sensitive = [...(d.sensitive || []), ...ask];
@@ -251,8 +252,9 @@ function highlightActions(space, r, x) {
     const saved = space.get(r.rid).data;
     const d = structuredClone(saved);
     d[field] = [d[field], x.text].filter(Boolean).join('\n');
-    // The sentence is new outside the transcript: it asks again even when the transcript was answered "Not private".
-    await saveVisit(space, d, r.rid, field === 'instructions' ? 'Added to instructions' : 'Added to the summary', sensitiveWords('visit', { ...saved, transcript: [] }));
+    // Only the sentence is new outside the transcript: it asks about its own words, even when the transcript was
+    // answered "Not private", and not about the transcript's other lines.
+    await saveVisit(space, d, r.rid, field === 'instructions' ? 'Added to instructions' : 'Added to the summary', { seen: sensitiveWords('visit', { ...saved, transcript: [] }), about: { [field]: x.text } });
   };
   const out = [];
   if (x.type === 'medication') out.push(button('Add medicine', () => newRecord(space, 'medication', { notes: `From appointment on ${fmtDate(r.data.date)}: \u201c${x.text}\u201d`, prescriber: r.data.provider }), { small: true, iconName: 'pill' }));

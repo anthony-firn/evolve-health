@@ -329,11 +329,15 @@ def main():
             assert visits() == before + 1
             # a transcript added afterwards asks about its words
             rosa.click('button:has-text("Add a transcript")')
-            rosa.fill('dialog textarea', 'Take 2 tablets of Truvada every morning.')
+            rosa.fill('dialog textarea', 'Take 2 tablets of Truvada every morning.\nRest and drink plenty of fluids.')
             rosa.click('dialog button:has-text("Save")')
             expect(rosa.locator('dialog')).to_contain_text('It may be about HIV and STIs.')
             rosa.click('dialog button:has-text("Not private")')
             expect(rosa.locator('.transcript')).to_contain_text('Take 2 tablets of Truvada')
+            # a sentence added to the instructions asks only about its own words, not the transcript's other lines
+            rosa.locator('.highlight:has-text("fluids") button:has-text("Add to instructions")').click()
+            expect(rosa.locator('.panel:has(h2:has-text("Instructions"))')).to_contain_text('Rest and drink plenty of fluids.')
+            expect(rosa.locator('dialog')).to_have_count(0)
             # and so does one of its sentences added to the summary: closed, nothing is added
             highlight = rosa.locator('.highlight:has-text("Truvada")')
             highlight.locator('button:has-text("Add to summary")').click()
