@@ -943,6 +943,7 @@ export class Vault {
     for (const m of next.members) if (m.role === 'viewer' && m.writeUntil === undefined) m.writeUntil = base.updatedAt || 0;
     const signed = await signMembership(this.session, next);
     const problem = await checkMembership(signed, base);
+    if (problem === 'signer cannot change members') throw new Error('You can no longer change who has access to this profile, so nothing changed.');
     if (problem) throw new Error(`That change is not allowed (${problem})`);
     return signed;
   }

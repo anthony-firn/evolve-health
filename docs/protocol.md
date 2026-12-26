@@ -98,10 +98,12 @@ always by the owner). `version` and `epoch` are whole numbers from 1 up to 2^53 
 
 A change of any kind is the next version of the device's current document, sent to the home node (that of the
 version it follows) with `?base=<sig of that document>`, and takes effect on the device only once the home node
-has accepted it; the device then copies it to the other nodes with `?copy=1`, and keeps any newer document a
-sync loaded meanwhile. A profile without nodes changes at once, unless the device's document changed meanwhile.
-The home node's 409 means it holds another document (another change won, or the device missed one): the device
-loads the home node's document, and makes the change once more on top of it if it still fits there; so does a
+has accepted it; the device then copies it to the other nodes with `?copy=1`, and keeps any document a sync
+loaded meanwhile other than the one it built on or the change itself, including one of the same version (another
+side of a split, such as an owner's home move another node took: then the change is not in it, and is made once
+more on top of it as below). A profile without nodes changes at once, unless the device's document changed
+meanwhile. The home node's 409 means it holds another document (another change won, or the device missed one): the
+device loads the home node's document, and makes the change once more on top of it if it still fits there; so does a
 device whose document changed meanwhile on a profile without nodes. A key replacement on its own and catch-up
 grants are not made again (the next sync works out what is still due), and an approval is refused, on any try,
 once the document lists the person as added or removed after the request came in (see the keyring above).

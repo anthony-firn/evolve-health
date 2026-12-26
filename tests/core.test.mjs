@@ -2782,7 +2782,7 @@ test('someone removed can ask again: a new request after the removal is approved
 for (const [what, decide, outcome] of [
   ['demoted', (s) => s.phone.changeRole(s.profile, s.manager.session.acct, 'contributor'),
     async (s, changing, made) => {
-      await assert.rejects(changing, /That change is not allowed \(signer cannot change members\)/);
+      await assert.rejects(changing, (err) => err.message === 'You can no longer change who has access to this profile, so nothing changed.');
       assert.equal(made(), 2, 'made again on top of the demotion, which refuses it');
     }],
   ['removed', (s) => s.phone.removeMember(s.profile, s.manager.session.acct),
