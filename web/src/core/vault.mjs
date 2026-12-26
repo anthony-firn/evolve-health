@@ -891,10 +891,15 @@ export class Vault {
 
   /**
    * True when the document a sync loaded instead of `signed` (stillOn) cannot have been built on it, so the change is
-   * not in it: one of its version or older is another side of a split (an owner's home move another node took, which
-   * reached this device while the change was copied). A newer one the home node took after `signed` was built on it.
+   * not in it: another side of a split, such as an owner's home move another node took while the old home was out of
+   * reach, which reached this device while the change was copied. That is one of its version or older, or one whose
+   * last home move (`homeMoved`, which later versions naming a home keep) is not `signed`'s and dates from its version or
+   * before. A newer one the home node took after `signed`, moving the home node or not, was built on it.
    */
-  overtaken(space, signed) { return this.spaces.get(space.id) === space && space.membership.version <= signed.version; }
+  overtaken(space, signed) {
+    const held = space.membership, moved = held.homeMoved ?? 0;
+    return this.spaces.get(space.id) === space && (held.version <= signed.version || (moved !== (signed.homeMoved ?? 0) && moved <= signed.version));
+  }
 
   /**
    * `attempt(base)` makes a membership change on top of `base`, the document as it is when it starts, taken once:

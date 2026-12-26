@@ -3010,3 +3010,63 @@ test('the owner\u2019s device names the home node by id at sync when the documen
     assert.equal(old.membership.homeId, undefined);
   } finally { owner.lock(); }
 });
+
+// As above, but the owner went on changing the profile on the new home, so the document a sync brings during the copy
+// is newer than the manager's change, and still not built on it: its home move is from before that change.
+for (const [what, make, made] of [
+  ['a removal', (s) => s.manager.removeMember(s.onManager, s.leaving.session.acct), (doc, s) => !memberOf(doc, s.leaving.session.acct)],
+  ['a role change', (s) => s.manager.changeRole(s.onManager, s.helper.session.acct, 'viewer'), (doc, s) => memberOf(doc, s.helper.session.acct)?.role === 'viewer'],
+]) {
+  test(`${what} the old home took after the owner moved the home node and changed more there is made again on top of those changes`, async () => {
+    await withSecondNode((url2) => withSecondNode(async (url3) => {
+      const owner = await account('Mo');
+      const all = [owner];
+      try {
+        for (const u of [url, url2, url3]) await owner.addNode(u);
+        const profile = await owner.createProfile({ kind: 'person', name: 'Mo' });
+        await sync(owner);
+        all.push(await invite(owner, profile, 'Nan', 'manager'), await invite(owner, profile, 'Ope'), await invite(owner, profile, 'Pru'), await invite(owner, profile, 'Quo'));
+        const [, manager, helper, leaving, other] = all;
+        for (const v of all) quiet(v);
+        for (const v of all) await v.syncAll();
+        const s = { manager, helper, leaving, onManager: manager.space(profile.id) };
+        assert.equal(homeOf(profile.membership), url);
+        // The home node is down for the owner, who moves the home node and then makes two more changes there.
+        reach(owner, [url2, url3]);
+        await owner.addNode(url2, { home: true });
+        const move = profile.membership;
+        await owner.changeRole(profile, other.session.acct, 'viewer');
+        await owner.updateMembership(profile, (doc) => doc);
+        const latest = profile.membership;
+        assert.equal(latest.version, move.version + 2);
+        assert.equal((await docAt(manager, url3, profile.id)).sig, latest.sig, 'the third node has the owner\u2019s changes');
+        assert.equal((await docAt(manager, url, profile.id)).version, move.version - 1, 'the old home missed them');
+        const { gate, release } = gated();
+        let begun;
+        const copying = new Promise((resolve) => { begun = resolve; });
+        const real = manager.client.bind(manager);
+        manager.client = (u) => { // the copy to the third node waits
+          const c = real(u);
+          return { request: async (m, path, o) => {
+            if (begun && u === url3 && m === 'PUT' && path.endsWith('?copy=1')) { const started = begun; begun = null; started(); await gate; }
+            return c.request(m, path, o);
+          }, info: () => c.info() };
+        };
+        const changing = make(s);
+        await copying;
+        assert.equal((await docAt(manager, url, profile.id)).version, move.version, 'the old home took the change');
+        await manager.syncMembership(s.onManager, url3);
+        assert.equal(s.onManager.membership.sig, latest.sig, 'the sync brought the owner\u2019s latest document');
+        release();
+        await changing;
+        manager.client = real;
+        const doc = s.onManager.membership;
+        assert.ok(made(doc, s), 'the change is in the document the device uses');
+        assert.equal(doc.version, latest.version + 1);
+        assert.equal((await docAt(manager, url2, profile.id)).sig, doc.sig, 'taken by the home node');
+        assert.equal(manager.keyring.spaces[profile.id].home, url2, 'the pin keeps the home node');
+        assert.equal(await epochKeyCheck(profile.id, doc.epoch, s.onManager.rawKeys[doc.epoch]), doc.keyCheck, 'the key to write with');
+      } finally { for (const v of all) v.lock(); }
+    }));
+  });
+}
