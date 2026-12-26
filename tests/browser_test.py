@@ -268,6 +268,37 @@ def main():
             rosa.click('button:has-text("Unlock")')
             rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
             assert visits() == before, 'a recording was saved after the vault locked during its question'
+            # a lock while it is encrypting, before the question, asks nothing over the lock screen and saves nothing;
+            # nor does a lock after the question is answered, before the appointment is written
+            def unlock_rosa():
+                rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
+                rosa.click('button:has-text("Unlock")')
+                rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
+            rosa.goto(profile_url + '/record')
+            rosa.select_option('.form-grid select', 'Therapy or counseling')
+            rosa.check('.consent input[type=checkbox]')
+            rosa.click('button:has-text("Start recording")')
+            rosa.wait_for_selector('text=Mark a moment')
+            rosa.evaluate("""() => import('./src/ui/main.mjs').then((m) => {
+                const stop = MediaRecorder.prototype.stop;
+                MediaRecorder.prototype.stop = function () { MediaRecorder.prototype.stop = stop; m.lockNow(); return stop.call(this); };
+            })""")
+            rosa.click('button:has-text("Stop and save")')
+            expect(rosa.locator('input[autocomplete=current-password]')).to_be_visible()
+            rosa.wait_for_function("() => window.__mics.every((t) => t.readyState === 'ended')")  # the recorder has stopped
+            rosa.wait_for_timeout(500)  # and a question would have followed by now
+            expect(rosa.locator('dialog')).to_have_count(0)
+            unlock_rosa()
+            assert visits() == before, 'a recording was saved after the vault locked while it was encrypting'
+            record_therapy()
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then((m) => {
+                const space = m.app.vault.space(id), save = space.saveFile;
+                space.saveFile = async function (...a) { delete this.saveFile; const file = await save.apply(this, a); m.lockNow(); return file; };
+            })""", pid)
+            rosa.click('dialog button:has-text("Mark it private")')
+            expect(rosa.locator('input[autocomplete=current-password]')).to_be_visible()
+            unlock_rosa()
+            assert visits() == before, 'a recording was saved after the vault locked before it was written'
             # Escape saves nothing and keeps the audio: download it, or try again
             record_therapy()
             rosa.keyboard.press('Escape')

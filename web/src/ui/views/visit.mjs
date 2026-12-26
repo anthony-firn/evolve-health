@@ -117,12 +117,16 @@ export async function recorder(app, space, rid) {
       end();
       if (!save) { appState.recording = false; rec.cancel(); go(`#/p/${space.id}`); return; }
       fill(root, h('div.spinner', h('span.dot'), h('span', 'Encrypting the recording…')));
+      // A lock at any point before the recording is written (the profile object could still write) writes nothing.
+      const session = appState.vault.session;
+      const open = () => appState.vault.session === session;
       let audio;
       try { audio = await rec.stop(); } catch (err) {
         appState.recording = false;
         fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', `The browser could not finish it: ${err.message}`))));
         return;
       }
+      if (!open()) { appState.recording = false; return; } // locked while it was encrypting: no question over the lock screen
       const name = recordingName(audio.type);
       const here = location.hash;
       const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message))),
@@ -143,8 +147,10 @@ export async function recorder(app, space, rid) {
             if (yes === undefined) throw new Error('The question about a private topic was closed before it was answered.');
             if (yes) base.sensitive = [...(base.sensitive || []), ...ask];
           }
+          if (!open()) return;
           const file = await space.saveFile(audio.bytes, { name, type: audio.type });
           base.recordings = [...(base.recordings || []), { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() }];
+          if (!open()) return;
           const id = await space.put('visit', base, existing?.rid);
           appState.hold = false;
           toast('Recording saved and encrypted');
