@@ -11,8 +11,17 @@ const MARKS = [['medication', 'Medicine', 'pill'], ['instruction', 'Instruction'
 const CONSENT = 'Everyone in the conversation agreed to be recorded.';
 let unsaved = null; // a recording whose save the person left the page during: the record page shows it again
 
-/** Save a change to an appointment; a save that fails says why and changes nothing. */
-async function saveVisit(space, d, rid, done) {
+/**
+ * Save a change to an appointment; a save that fails says why and changes nothing. As an edit does, it first asks
+ * about a private topic when the change brings words that `seen` (the saved version's, as "category:word") lacks.
+ */
+async function saveVisit(space, d, rid, done, seen = sensitiveWords('visit', space.get(rid).data)) {
+  if (space.membership.kind === 'person') {
+    const ask = unaskedSensitive('visit', d, d.sensitive, seen);
+    const yes = ask.length ? await askPrivate(ask) : false;
+    if (yes === undefined) return;
+    if (yes) d.sensitive = [...(d.sensitive || []), ...ask];
+  }
   if (!(await saveOverOk(space, rid))) return;
   try { await space.put('visit', d, rid); toast(done); } catch (err) { toast(err.message, 'error'); }
 }

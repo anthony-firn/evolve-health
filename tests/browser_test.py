@@ -245,6 +245,13 @@ def main():
             rosa.wait_for_selector('.recording', timeout=15000)
             expect(rosa.locator('.callout.private')).to_contain_text('Mental health')
             assert visits() == before + 1
+            # a transcript added afterwards asks about its words
+            rosa.click('button:has-text("Add a transcript")')
+            rosa.fill('dialog textarea', 'Take 2 tablets of Truvada every morning.')
+            rosa.click('dialog button:has-text("Save")')
+            expect(rosa.locator('dialog')).to_contain_text('It may be about HIV and STIs.')
+            rosa.click('dialog button:has-text("Not private")')
+            expect(rosa.locator('.transcript')).to_contain_text('Take 2 tablets of Truvada')
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')

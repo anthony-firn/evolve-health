@@ -116,11 +116,13 @@ const GAPS = new RegExp(GAP, 'g');
 const said = (m) => m[0].toLowerCase().replace(GAPS, ' ');
 
 /**
- * The words in a record that suggest each private category, as { category: ['therapy', ...] } (lower case).
- * Fields are joined with " | ", which no phrase crosses: "Herpes" in one field and "zoster" in the next is herpes.
+ * The words in a record that suggest each private category, as { category: ['therapy', ...] } (lower case): its text
+ * fields and the lines of an appointment's transcript. Each is joined with " | ", which no phrase crosses: "Herpes" in
+ * one field and "zoster" in the next is herpes.
  */
 export function sensitiveMatches(kind, data) {
-  const text = Object.values(data || {}).filter((v) => typeof v === 'string').join(' | ');
+  const lines = Array.isArray(data?.transcript) ? data.transcript.map((s) => s?.text) : [];
+  const text = [...Object.values(data || {}), ...lines].filter((v) => typeof v === 'string').join(' | ');
   const out = {};
   for (const [k, { words, exact, not }] of Object.entries(HINTS)) {
     const found = new Set([...(not ? text.replace(not, ' ') : text).matchAll(words)].map(said));

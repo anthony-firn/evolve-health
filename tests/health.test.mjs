@@ -454,6 +454,15 @@ test('a recorded appointment asks about a private topic once, and an edit only a
   assert.deepEqual(unaskedSensitive('visit', { ...saved, summary: 'PrEP refill' }, [], seen), ['hiv']);
 });
 
+test('a transcript is read for private topics, line by line', () => {
+  const visit = { type: 'Primary care', transcript: [{ t: 0, text: 'We can start PrEP today.' }, { t: 4, text: 'I had herpes' }, { t: 6, text: 'zoster vaccine given' }] };
+  assert.deepEqual(sensitiveMatches('visit', visit), { hiv: ['prep', 'herpes'] }, 'a phrase does not run across lines');
+  assert.deepEqual(unaskedSensitive('visit', visit), ['hiv'], 'a recording or a transcript added to an appointment asks');
+  assert.deepEqual(unaskedSensitive('visit', visit, [], sensitiveWords('visit', visit)), [], 'and only about words the saved version lacks');
+  assert.deepEqual(unaskedSensitive('visit', { ...visit, transcript: [...visit.transcript, { t: 9, text: 'Your chlamydia test was negative.' }] }, [], sensitiveWords('visit', visit)), ['hiv']);
+  assert.deepEqual(suggestSensitive('visit', { type: 'Primary care', sensitive: ['sexual'], transcript: [{ text: 'Sleep is better.' }] }), [], 'the categories chosen are not words');
+});
+
 test('imports skip records already in the profile', () => {
   const existing = [{ kind: 'allergy', data: { substance: 'Latex' } }];
   const { fresh, dupes } = dedupe({ list: () => existing }, [{ kind: 'allergy', data: { substance: 'latex' } }, { kind: 'allergy', data: { substance: 'Peanut' } }], recordTitle, recordDate);
