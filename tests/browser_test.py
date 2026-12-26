@@ -268,9 +268,58 @@ def main():
                 assert rosa.evaluate("() => window.__app.recording && window.__mics.some((t) => t.readyState === 'live')")
                 leave()
                 rosa.wait_for_function(mic_off)
-            rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
-            rosa.click('button:has-text("Unlock")')
-            rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
+            def unlock_rosa():
+                rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
+                rosa.click('button:has-text("Unlock")')
+                rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
+            unlock_rosa()
+            # so does leaving, cancelling or locking while the browser is still opening the microphone (its permission
+            # prompt) or the wake lock: nothing records out of sight once they arrive. A double click on Start opens one
+            # microphone. The test holds both back and lets them through, so the order is forced, not timed.
+            rosa.evaluate("""() => {
+                const get = navigator.mediaDevices.getUserMedia;
+                Object.assign(window, { __gates: [], __wakes: [], __released: 0, __hashes: 0 });
+                addEventListener('hashchange', () => { window.__hashes++; }); // runs after the app's own listeners
+                navigator.mediaDevices.getUserMedia = (c) => new Promise((go) => window.__gates.push(go)).then(() => get(c));
+                Object.defineProperty(navigator, 'wakeLock', { configurable: true, value: { request: () =>
+                    new Promise((go) => window.__wakes.push(go)).then(() => ({ release: async () => { window.__released++; } })) } });
+                window.__ungate = () => { navigator.mediaDevices.getUserMedia = get; delete navigator.wakeLock; };
+            }""")
+            let_through = "(held) => window[held].splice(0).forEach((go) => go())"
+            mic_off_since = "(n) => window.__app.recording === false && window.__mics.length > n && window.__mics.every((t) => t.readyState === 'ended')"
+            lock = lambda: rosa.click('button[aria-label=Lock]')
+            for leave, held in [(rosa.go_back, '__gates'), (lambda: rosa.click('button:has-text("Cancel")'), '__gates'), (lock, '__gates'), (lock, '__wakes')]:
+                rosa.goto(profile_url + '/record')
+                rosa.check('.consent input[type=checkbox]')
+                mics = rosa.evaluate("() => window.__mics.length")
+                rosa.click('button:has-text("Start recording")')
+                rosa.wait_for_function("() => window.__gates.length === 1")
+                if held == '__wakes':
+                    rosa.evaluate(let_through, '__gates')
+                    rosa.wait_for_function("() => window.__wakes.length === 1")
+                hashes = rosa.evaluate("() => window.__hashes")
+                leave()
+                rosa.wait_for_function("(n) => window.__hashes > n", arg=hashes)  # the app has seen the page change
+                rosa.evaluate(let_through, held)
+                rosa.wait_for_function(mic_off_since, arg=mics)
+                expect(rosa.locator('text=Mark a moment')).to_have_count(0)
+                if held == '__wakes':
+                    rosa.wait_for_function("() => window.__released === 1")  # the wake lock is let go too
+                if leave is lock:
+                    expect(rosa.locator('input[autocomplete=current-password]')).to_be_visible()
+                    unlock_rosa()
+            rosa.goto(profile_url + '/record')
+            rosa.check('.consent input[type=checkbox]')
+            mics = rosa.evaluate("() => window.__mics.length")
+            rosa.dblclick('button:has-text("Start recording")')
+            assert rosa.evaluate("() => window.__gates.length") == 1, 'a double click on Start asked for the microphone twice'
+            rosa.evaluate(let_through, '__gates')
+            rosa.wait_for_function("() => window.__wakes.length === 1")
+            rosa.evaluate(let_through, '__wakes')
+            rosa.wait_for_selector('text=Mark a moment')
+            rosa.go_back()
+            rosa.wait_for_function(mic_off_since, arg=mics)
+            rosa.evaluate("() => window.__ungate()")
             before = visits()
             # a lock while it asks saves nothing
             record_therapy()
@@ -282,10 +331,6 @@ def main():
             assert visits() == before, 'a recording was saved after the vault locked during its question'
             # a lock while it is encrypting, before the question, asks nothing over the lock screen and saves nothing;
             # nor does a lock after the question is answered, before the appointment is written
-            def unlock_rosa():
-                rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
-                rosa.click('button:has-text("Unlock")')
-                rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
             rosa.goto(profile_url + '/record')
             rosa.select_option('.form-grid select', 'Therapy or counseling')
             rosa.check('.consent input[type=checkbox]')

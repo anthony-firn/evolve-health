@@ -51,7 +51,8 @@ export async function recorder(app, space, rid) {
     const reason = h('input', { type: 'text', value: setup.reason, placeholder: 'e.g. Annual check-up' });
     const consent = h('input', { type: 'checkbox' });
     const start = button('Start recording', null, { kind: 'primary big', iconName: 'mic', disabled: true });
-    consent.addEventListener('change', () => { start.disabled = !consent.checked; });
+    let starting = false; // one click starts one recording, however long the browser takes to open the microphone
+    consent.addEventListener('change', () => { start.disabled = starting || !consent.checked; });
     const speech = h('div.speech-status', h('span.muted', 'Checking whether this browser can transcribe on the device…'));
     let speechState = 'unavailable';
     localSpeechStatus().then((s) => {
@@ -63,6 +64,8 @@ export async function recorder(app, space, rid) {
       else speech.append(icon('lock', { size: 16 }), ' Live transcript is off. This browser did not report transcription on the device for your language, and Evolve Health does not send audio online to be transcribed. The recording still saves, and you can add a transcript afterwards (for example from your phone’s recorder app).');
     });
     start.addEventListener('click', () => {
+      if (starting) return;
+      starting = start.disabled = true;
       Object.assign(setup, { type: type.value, provider: provider.value.trim(), reason: reason.value.trim() });
       drawRecording(speechState === 'available');
     });
@@ -90,14 +93,24 @@ export async function recorder(app, space, rid) {
     const markList = h('ol.marks');
     const notes = h('textarea', { rows: 3, placeholder: 'Quick notes (optional)' });
     let speech = null, wake = null, tick;
+    // Leaving the page or locking while the browser opens the microphone (its permission prompt can wait on the
+    // person) or the wake lock: the recording ends as soon as each arrives, rather than going on out of sight.
+    const page = location.hash, session = appState.vault.session;
+    let left = false;
+    ongoing = () => { left = true; };
+    const gone = () => left || location.hash !== page || appState.vault.session !== session;
     try {
       await rec.start({ onLevel: (v) => level.style.setProperty('--level', String(v)) });
     } catch (err) {
+      rec.cancel(); // a microphone opened before the failure is let go
+      if (gone()) return;
       toast(err.name === 'NotAllowedError' ? 'Microphone permission was denied' : `Could not start recording: ${err.message}`, 'error');
       return drawSetup();
     }
-    appState.recording = true;
+    if (gone()) return rec.cancel();
     try { wake = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
+    if (gone()) { wake?.release?.().catch?.(() => {}); return rec.cancel(); }
+    appState.recording = true;
     if (liveSpeech) {
       try {
         speech = startLocalSpeech({
@@ -119,7 +132,6 @@ export async function recorder(app, space, rid) {
       if (!save) { appState.recording = false; rec.cancel(); go(`#/p/${space.id}`); return; }
       fill(root, h('div.spinner', h('span.dot'), h('span', 'Encrypting the recording…')));
       // A lock at any point before the recording is written (the profile object could still write) writes nothing.
-      const session = appState.vault.session;
       const open = () => appState.vault.session === session;
       const here = location.hash; // the recording's page, even if it is left while the recording is finished
       let audio;
