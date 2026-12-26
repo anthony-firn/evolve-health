@@ -29,7 +29,8 @@ device decided first) are listed in `decided: { id: until }`, which a merge appl
 comes back, nor a request made with a decided invite; an invite's entry lasts until the invite expires, a
 request's for a year, at most 1,000 entries.
 A request records the membership version it came in on (`v`); approving it is refused when the document lists
-the person as added, or removed, after that version.
+the person as added, or removed, after that version. A listing without `addedIn` (from apps before it), met when
+the approval is made again on a newer document, is a conflict to try again, as for someone already a member.
 
 Keyring `v: 2` adds `kems: [{ seed, pub, sig, at }]`: ML-KEM-1024 key pairs, each kept as its 64-byte
 seed `d ‖ z` (the key pair is ML-KEM.KeyGen_internal(d, z)), with the public key, its `kemSig` and the
