@@ -379,14 +379,19 @@ export const STALE_NOTICE = 'A newer change to this entry could not be read by t
 
 export function cap(s) { return s ? String(s)[0].toUpperCase() + String(s).slice(1).replace(/-/g, ' ') : ''; }
 
+/** Every date the app shows, one way ("Mar 14, 2026" in US English): a YYYY-MM-DD day, an ISO time or a timestamp. */
 export function fmtDate(value, withTime = false) {
   if (!value) return '';
-  const d = new Date(value.length === 10 ? `${value}T12:00:00` : value);
+  const day = typeof value === 'string' && value.length === 10;
+  const d = new Date(day ? `${value}T12:00:00` : value);
   if (Number.isNaN(d.getTime())) return value;
   const opts = { year: 'numeric', month: 'short', day: 'numeric' };
-  if (withTime && value.length > 10) return d.toLocaleString(undefined, { ...opts, hour: 'numeric', minute: '2-digit' });
+  if (withTime && !day) return d.toLocaleString(undefined, { ...opts, hour: 'numeric', minute: '2-digit' });
   return d.toLocaleDateString(undefined, opts);
 }
+
+/** "1 record", "2 records". */
+export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export function fmtSize(n) {
   if (!n && n !== 0) return '';

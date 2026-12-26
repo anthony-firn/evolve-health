@@ -15,6 +15,7 @@ before saving over or deleting it.
 """
 import argparse
 import json
+import re
 import socket
 import subprocess
 import sys
@@ -60,7 +61,7 @@ def main():
                 browser = p.chromium.launch(args=flags)
 
             def ctx(**kw):
-                c = browser.new_context(viewport={'width': 1200, 'height': 900}, permissions=['microphone'], **kw)
+                c = browser.new_context(viewport={'width': 1200, 'height': 900}, permissions=['microphone'], locale='en-US', **kw)
                 c.add_init_script(CLIP)
                 return c
 
@@ -109,6 +110,7 @@ def main():
             rosa.click('text=How to erase everything')
             expect(rosa.locator('#erase')).to_be_focused()
             expect(rosa.locator('button:has-text("Erase everything in this browser")')).to_be_visible()
+            expect(rosa.get_by_role('textbox', name='Your name')).to_have_value('Rosa')
             rosa.goto(base + '#/')
             rosa.click('.add-card button:has-text("Me")')
             rosa.fill('.form-grid input >> nth=0', 'Rosa Rivera')
@@ -230,6 +232,9 @@ def main():
             expect(rosa.locator('.method:has-text("Link and QR code")')).to_contain_text('localhost')
             rosa.click('button:has-text("Create share")')
             rosa.wait_for_selector('.share-done')
+            done = rosa.inner_text('.share-done .callout')
+            m = re.search(r'Expires [A-Z][a-z]{2} \d{1,2}, \d{4}\. (\d+) (records?)\.', done)  # one date format, "1 record"
+            assert m and (m.group(1) == '1') == (m.group(2) == 'record'), done
             rosa.click('button:has-text("Copy link")')
             share_link = copied(rosa)
             assert '#n.' in share_link

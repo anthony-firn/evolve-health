@@ -5,6 +5,7 @@ import { ROLE_INFO, ROLES } from '../../core/membership.mjs';
 import { Vault } from '../../core/vault.mjs';
 import { qrSvg } from '../qr-svg.mjs';
 import { nodeLabel, BROWSER_NODE } from '../../core/sync.mjs';
+import { fmtDate } from '../../health/model.mjs';
 
 export function requestCard(vault, r) {
   const space = vault.space(r.space);
@@ -65,7 +66,7 @@ export async function view(app, space) {
           if (!await confirmDialog(`Remove ${m.name}?`, [`They lose access to ${name}’s records. The profile key is replaced, so records added on a device once it has synced this change cannot be read with their old key.`, 'Anything they already saw or downloaded may still be on their devices.'], { ok: 'Remove access', danger: true })) return;
           try { await vault.removeMember(space, m.acct); toast(`${m.name} no longer has access`); } catch (err) { toast(err.message, 'error'); }
         }, { small: true, kind: 'danger', iconName: 'x' })) : null))),
-    invites.length ? h('section.panel', h('h2', 'Open invites'), h('ul.list', invites.map((i) => h('li', h('span.row-main', h('strong', i.label || 'Invite'), h('span.muted', `${ROLE_INFO[i.role].label} · expires ${new Date(i.expiresAt).toLocaleDateString()}`)),
+    invites.length ? h('section.panel', h('h2', 'Open invites'), h('ul.list', invites.map((i) => h('li', h('span.row-main', h('strong', i.label || 'Invite'), h('span.muted', `${ROLE_INFO[i.role].label} · expires ${fmtDate(i.expiresAt)}`)),
       button('Cancel invite', async () => { await vault.cancelInvite(i.id); toast('Invite cancelled'); }, { small: true, kind: 'ghost' }))))) : null,
     canManage ? inviteForm(app, space, nodes) : h('p.muted', 'Only the owner or a manager can invite people.'),
     h('section.panel.explain', h('h2', 'How access works'),

@@ -2,7 +2,7 @@
 import { fill, h, icon, button, field, toast, clear, confirmDialog, downloadBlob, copyText, spinner } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
 import { presetsFor, presetById, proposal, GUARDED_NOTICE, USE_NOTICE } from '../../health/presets.mjs';
-import { KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, recordTitle, recordSub, fmtDate, fmtSize, STALE_NOTICE } from '../../health/model.mjs';
+import { KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, recordTitle, recordSub, fmtDate, fmtSize, plural, STALE_NOTICE } from '../../health/model.mjs';
 import { sealShare, shareUrl, shareCode, shareFile, cleanRecord, pinProof, pinProofHash, INLINE_LIMIT } from '../../share/package.mjs';
 import { b64url, randomId } from '../../lib/bytes.mjs';
 import { qrSvg, fitsQr } from '../qr-svg.mjs';
@@ -195,7 +195,7 @@ async function create(app, space, state) {
     if (state.method !== 'hosted') { toast(`The share is ready, but ${why}.`, 'error'); return; }
     // A hosted share is withdrawn from its history row, so one without a row is taken down now.
     if (await app.vault.withdrawShare(state.node, nodeId).then(() => true, () => false)) throw new Error(`Nothing was shared: ${why}.`);
-    throw new Error(`The hosted share is online, but ${why} and taking it down failed. It stops working on ${new Date(pkg.expiresAt).toLocaleDateString()}.`);
+    throw new Error(`The hosted share is online, but ${why} and taking it down failed. It stops working on ${fmtDate(pkg.expiresAt)}.`);
   }
 }
 
@@ -204,7 +204,7 @@ function doneView(space, state) {
   const showQr = link && (state.method === 'hosted' || fitsQr(link));
   return h('div.stack.share-done',
     h('div.callout.ok', icon('check'), h('div', h('strong', state.method === 'file' ? 'Your encrypted file has downloaded.' : state.method === 'print' ? 'The printable summary opened in a new tab.' : 'Your share is ready.'),
-      h('p', `Expires ${new Date(state.result.pkg.expiresAt).toLocaleDateString()}. ${state.result.pkg.records.length} records${Object.keys(state.result.pkg.files).length ? ` and ${Object.keys(state.result.pkg.files).length} files` : ''}.`))),
+      h('p', `Expires ${fmtDate(state.result.pkg.expiresAt)}. ${plural(state.result.pkg.records.length, 'record')}${Object.keys(state.result.pkg.files).length ? ` and ${plural(Object.keys(state.result.pkg.files).length, 'file')}` : ''}.`))),
     link && state.method !== 'print' ? h('section.panel',
       h('h2', 'Send this link'),
       h('div.link-box', h('code', link.length > 160 ? `${link.slice(0, 120)}…${link.slice(-20)}` : link), button('Copy link', () => copyText(link, 'Link copied'), { kind: 'primary', iconName: 'copy' })),
@@ -230,11 +230,11 @@ export async function shareHistory(app, space) {
       const st = status(d);
       const opens = h('span.muted');
       const row = h('li.share-row',
-        h('div.row-main', h('strong', d.recipient || d.presetLabel), h('span.muted', `${d.presetLabel} · ${d.count} records · ${{ hosted: 'hosted link', link: 'self-contained link', file: 'file', print: 'printed' }[d.method]} · ${new Date(d.createdAt).toLocaleDateString()}`), d.purpose ? h('span.muted', d.purpose) : null, opens),
-        h('span.badge', { class: st === 'Active' ? 'ok' : '' }, st === 'Active' ? `Until ${new Date(d.expiresAt).toLocaleDateString()}` : st),
+        h('div.row-main', h('strong', d.recipient || d.presetLabel), h('span.muted', `${d.presetLabel} · ${plural(d.count, 'record')} · ${{ hosted: 'hosted link', link: 'self-contained link', file: 'file', print: 'printed' }[d.method]} · ${fmtDate(d.createdAt)}`), d.purpose ? h('span.muted', d.purpose) : null, opens),
+        h('span.badge', { class: st === 'Active' ? 'ok' : '' }, st === 'Active' ? `Until ${fmtDate(d.expiresAt)}` : st),
         h('div.row',
           d.method === 'hosted' && st === 'Active' && s.author === me ? button('Opens', async () => {
-            try { const log = await app.vault.shareLog(d.node, d.nodeId); opens.textContent = log.opens.length ? `Opened ${log.opens.length} time${log.opens.length === 1 ? '' : 's'}, last ${new Date(log.opens[log.opens.length - 1]).toLocaleString()}` : 'Not opened yet'; } catch (err) { opens.textContent = err.message; }
+            try { const log = await app.vault.shareLog(d.node, d.nodeId); opens.textContent = log.opens.length ? `Opened ${log.opens.length} time${log.opens.length === 1 ? '' : 's'}, last ${fmtDate(log.opens[log.opens.length - 1], true)}` : 'Not opened yet'; } catch (err) { opens.textContent = err.message; }
           }, { small: true, iconName: 'eye' }) : null,
           d.link && st === 'Active' ? button('Copy link', () => copyText(d.link, 'Link copied'), { small: true, iconName: 'copy' }) : null,
           d.method === 'hosted' && st === 'Active' && s.author === me ? button('Withdraw', async () => {

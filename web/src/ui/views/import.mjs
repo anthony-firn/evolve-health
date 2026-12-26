@@ -3,7 +3,7 @@ import { fill, h, icon, button, toast, clear, pickFiles, readFileBytes, spinner 
 import { app as appState, go } from '../main.mjs';
 import { importFile, dedupe } from '../../health/import.mjs';
 import { verifyCard } from '../../health/shc.mjs';
-import { KINDS, pluralFor, recordTitle, recordDate, recordSub, fmtDate, suggestSensitive, PROFILE_FIELDS, SENSITIVE } from '../../health/model.mjs';
+import { KINDS, pluralFor, recordTitle, recordDate, recordSub, fmtDate, plural, suggestSensitive, PROFILE_FIELDS, SENSITIVE } from '../../health/model.mjs';
 import { utf8 } from '../../lib/bytes.mjs';
 import { saveOverOk } from './forms.mjs';
 
@@ -73,7 +73,7 @@ export async function view(app, space) {
       otherPerson ? h('div.callout.warn', icon('alert'), h('div', h('strong', `This file is about ${result.profile.name}, but this profile is ${space.profile.name}.`),
         h('p', 'Make sure you are importing into the right profile. Missing details will not be filled in from it.'))) : null,
       result.errors.map((e) => h('div.callout.warn', icon('alert'), h('div', e))),
-      h('p', `${result.records.length} new records found${result.dupes ? `; ${result.dupes} already in this profile were skipped` : ''}.`),
+      h('p', `${plural(result.records.length, 'new record')} found${result.dupes ? `; ${result.dupes} already in this profile ${result.dupes === 1 ? 'was' : 'were'} skipped` : ''}.`),
       Object.keys(result.skipped).length ? h('p.muted', 'Not imported (kept in any original file): ', Object.entries(result.skipped).map(([k, v]) => `${k} (${v})`).join(', ')) : null,
       result.cards.map((card) => {
         const status = h('span.muted', 'Signature not checked');
@@ -101,7 +101,7 @@ export async function view(app, space) {
           return h('li', h('label.check', box, h('span', h('strong', recordTitle(r)), h('span.muted', [recordSub(r), fmtDate(recordDate(r))].filter(Boolean).join(' · ')))),
             sens.length ? h('label.check.small', privateBox, icon('lock', { size: 14 }), `Mark it private: ${sens.map((s) => SENSITIVE[s]).join(', ')}`) : null);
         })))),
-      h('div.actions', button('Start over', drawStart), button(`Import ${result.records.length} records`, async () => {
+      h('div.actions', button('Start over', drawStart), button(`Import ${plural(result.records.length, 'record')}`, async () => {
         fill(root, spinner('Encrypting and saving…'));
         let n = 0;
         for (const r of result.records.filter((x) => x.selected)) {
@@ -113,7 +113,7 @@ export async function view(app, space) {
         }
         if (missing.length && !otherPerson && fillBox.checked && await saveOverOk(space, 'profile')) await space.put('profile', { ...space.profile, ...Object.fromEntries(missing) }, 'profile');
         appState.hold = false;
-        toast(`Imported ${n} records`);
+        toast(`Imported ${plural(n, 'record')}`);
         go(`#/p/${space.id}/timeline`);
       }, { kind: 'primary', iconName: 'check', disabled: !result.records.length })));
   };

@@ -216,7 +216,7 @@ async function recordDetail(appState, space, rid) {
   const d = r.data;
   const names = (await openMeta(space.membership, space.rawKeys)).names || {};
   const by = r.author === appState.vault.session.acct ? 'you' : names[r.author] || 'someone with access';
-  const when = new Date(parseInt(r.hlc.split('.')[0], 36)).toLocaleString();
+  const when = fmtDate(parseInt(r.hlc.split('.')[0], 36), true);
   const fields = meta.fields.filter((f) => f.type !== 'file' && d[f.k] !== undefined && d[f.k] !== '' && (!f.pet || pk === 'pet'));
   const display = (f) => {
     const v = d[f.k];

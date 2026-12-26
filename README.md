@@ -192,7 +192,7 @@ on Linux x86-64; other hosts have not been tried).
   and in total with stalled uploads holding only what they sent, the smallest in-flight limit, rate limits
   behind a trusted proxy.
 - `tests/web.test.mjs`: which attachment types open in a tab, the CSP meta tag, the service worker's caches,
-  the copy of NOTICE served with the app.
+  the copy of NOTICE served with the app, and dates and counts written one way across the interface.
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
   (negation, narrative references, no DTD expansion), ZIP and decompression limits, share packages and PINs, transcripts, no
   share preset preselecting a record marked private, and private topics suggested from whole words only.

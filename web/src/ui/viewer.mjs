@@ -6,7 +6,7 @@ import { fill, h, icon, button, field, clear, downloadBlob, toast, spinner, pick
 import { openShare, parseShareUrl, needsPin, readShareFile, parseShareCode, pinProof, PinRequired } from '../share/package.mjs';
 import { fetchShare, nodeLabel, NodeError } from '../core/sync.mjs';
 import { toBundle } from '../health/fhir.mjs';
-import { KINDS, ORDER, PROFILE_FIELDS, pluralFor, fmtDate, fmtSize, ageFrom, cap, vitalText, isActive } from '../health/model.mjs';
+import { KINDS, ORDER, PROFILE_FIELDS, pluralFor, fmtDate, fmtSize, plural, ageFrom, cap, vitalText, isActive } from '../health/model.mjs';
 import { fromB64url } from '../lib/bytes.mjs';
 import { fmtClock } from '../health/transcript.mjs';
 
@@ -92,7 +92,6 @@ function fileForm() {
   h('p.hint', 'Everything is decrypted in this browser. Nothing you open here is uploaded.')));
 }
 
-const longDate = (t) => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 const fileBlob = (f) => new Blob([fromB64url(f.data)], { type: f.type || 'application/octet-stream' });
 
 function table(headers, rows) {
@@ -101,7 +100,7 @@ function table(headers, rows) {
 
 function show(pkg) {
   const expired = pkg.expiresAt && pkg.expiresAt < Date.now();
-  if (expired) return message('This share has expired', `It expired on ${new Date(pkg.expiresAt).toLocaleString()}. Ask the patient to share again if you still need it.`);
+  if (expired) return message('This share has expired', `It expired on ${fmtDate(pkg.expiresAt, true)}. Ask the patient to share again if you still need it.`);
   const kind = pkg.subject?.kind || 'person';
   const p = pkg.profile || {};
   const by = (k) => pkg.records.filter((r) => r.kind === k);
@@ -132,7 +131,7 @@ function show(pkg) {
       d.instructions ? h('p.pre', h('span.label', 'Instructions as understood: '), d.instructions) : null,
       d.followUp ? h('p', h('span.label', 'Follow up by: '), fmtDate(d.followUp)) : null,
       audio.map(([, f]) => h('audio', { controls: true, preload: 'none', src: URL.createObjectURL(fileBlob(f)) })),
-      d.transcript?.length ? h('details', h('summary', `Transcript recorded by the patient (${d.transcript.length} lines, not reviewed by the provider)`),
+      d.transcript?.length ? h('details', h('summary', `Transcript recorded by the patient (${plural(d.transcript.length, 'line')}, not reviewed by the provider)`),
         h('ol.segments', d.transcript.map((s) => h('li', s.t !== null && s.t !== undefined ? h('span.t', fmtClock(s.t)) : null, ' ', s.speaker ? h('strong', `${s.speaker}: `) : null, s.text)))) : null);
   })));
   add('document', table(['Document', 'Type', 'Date', 'File'], by('document').map((r) => [h('strong', r.data.title), r.data.type, fmtDate(r.data.date), files[r.rid] ? fileButton(r.rid) : r.data.file ? h('span.muted', `Not included (${fmtSize(r.data.file.size)})`) : ''])));
@@ -164,7 +163,7 @@ function show(pkg) {
       p.notes ? h('p.important-note', icon('flag', { size: 16 }), ' ', p.notes) : null,
       p.diet ? h('p.important-note', h('strong', 'Feeding: '), p.diet) : null,
       p.behavior ? h('p.important-note', h('strong', 'Handling: '), p.behavior) : null,
-      h('p.vmeta', `Shared ${pkg.from ? `by ${pkg.from} ` : ''}for ${pkg.recipient?.name || pkg.recipient?.type || 'you'}${pkg.purpose ? ` (${pkg.purpose})` : ''} on ${longDate(pkg.createdAt)}. Expires ${longDate(pkg.expiresAt)}.`),
+      h('p.vmeta', `Shared ${pkg.from ? `by ${pkg.from} ` : ''}for ${pkg.recipient?.name || pkg.recipient?.type || 'you'}${pkg.purpose ? ` (${pkg.purpose})` : ''} on ${fmtDate(pkg.createdAt)}. Expires ${fmtDate(pkg.expiresAt)}.`),
       h('div.actions.no-print',
         button('Print', () => print(), { iconName: 'printer' }),
         button('Download FHIR (R4 JSON)', downloadFhir, { iconName: 'download', title: 'For importing into an EHR or other health app' }),

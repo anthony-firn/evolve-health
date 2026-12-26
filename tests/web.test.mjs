@@ -1,9 +1,10 @@
 // Browser-side safety rules that can be checked without a browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import vm from 'node:vm';
 import { inlineType } from '../web/src/ui/dom.mjs';
+import { fmtDate, plural } from '../web/src/health/model.mjs';
 import { APP_CSP } from '../node/server.mjs';
 
 test('attachments open in a tab only as types that cannot run script', () => {
@@ -72,4 +73,20 @@ test('the served app carries an exact copy of NOTICE, which holds the notices fo
     assert.match(text, /Copyright \(c\) 2016-2024 Isis Agora Lovecruft\. All rights reserved\./, file);
     assert.match(text, /Redistribution and use in source and binary forms/, file);
   }
+});
+
+test('every date the interface shows goes through fmtDate, and counts are written "1 record", "2 records"', async () => {
+  const ui = new URL('../web/src/ui/', import.meta.url);
+  for (const file of (await readdir(ui, { recursive: true })).filter((f) => f.endsWith('.mjs'))) {
+    assert.doesNotMatch(await readFile(new URL(file, ui), 'utf8'), /\.toLocale(Date)?String\(/, file);
+  }
+  const at = new Date(2027, 0, 25, 9, 30).getTime();
+  assert.equal(fmtDate(at), fmtDate('2027-01-25'));
+  assert.equal(fmtDate(new Date(at).toISOString()), fmtDate('2027-01-25'));
+  assert.ok(fmtDate(at, true).startsWith(fmtDate('2027-01-25')) && fmtDate(at, true).includes('9:30'), fmtDate(at, true));
+  assert.equal(fmtDate('2027-01-25', true), fmtDate('2027-01-25'), 'a day has no time to show');
+  assert.equal(plural(1, 'record'), '1 record');
+  assert.equal(plural(0, 'record'), '0 records');
+  assert.equal(plural(2, 'file'), '2 files');
+  assert.equal(plural(3, 'entry', 'entries'), '3 entries');
 });

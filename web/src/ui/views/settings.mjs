@@ -25,7 +25,7 @@ export async function view(app, section) {
 }
 
 function accountSection(vault, kr, toErase) {
-  const name = h('input', { type: 'text', value: kr.name || '', maxlength: 60 });
+  const name = h('input', { type: 'text', value: kr.name || '', maxlength: 60, 'aria-labelledby': 'name-label', 'aria-describedby': 'name-hint' });
   name.addEventListener('input', () => { appState.hold = true; });
   const autolock = h('select', [[1, '1 minute'], [5, '5 minutes'], [10, '10 minutes'], [30, '30 minutes'], [60, '1 hour'], [0, 'Never (not recommended)']].map(([v, l]) => h('option', { value: v, selected: (kr.prefs?.autoLockMinutes ?? 10) === v }, l)));
   autolock.addEventListener('change', async () => { kr.prefs = { ...kr.prefs, autoLockMinutes: Number(autolock.value) }; await vault.persistKeyring(); toast('Saved'); });
@@ -34,7 +34,7 @@ function accountSection(vault, kr, toErase) {
   const msg = h('p.hint', { 'aria-live': 'polite' });
   next.addEventListener('input', () => { msg.textContent = passphraseStrength(next.value).hint; });
   return h('div.stack',
-    h('section.panel', h('h2', 'Your name'), h('p.hint', 'Shown to people you invite and on shares you make. Leave blank to stay anonymous.'),
+    h('section.panel', h('h2', { id: 'name-label' }, 'Your name'), h('p.hint', { id: 'name-hint' }, 'Shown to people you invite and on shares you make. Leave blank to stay anonymous.'),
       h('div.row', name, button('Save', async () => { kr.name = name.value.trim(); vault.session.record.label = kr.name; await vault.persistKeyring(); appState.hold = false; toast('Saved'); }, { kind: 'primary' }))),
     h('section.panel', h('h2', 'Emergency Kit'), h('p', 'Your Account ID and Secret Key. You need them, with your passphrase, to sign in on another device.'),
       h('p.mono.muted', vault.session.acct), button('Open Emergency Kit', () => go('#/kit'), { iconName: 'key' })),

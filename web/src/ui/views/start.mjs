@@ -6,6 +6,7 @@ import { Vault } from '../../core/vault.mjs';
 import { b64url } from '../../lib/bytes.mjs';
 import { qrSvg } from '../qr-svg.mjs';
 import { nodeLabel } from '../../core/sync.mjs';
+import { fmtDate } from '../../health/model.mjs';
 
 export async function view(app, parts) {
   const accounts = await app.vault.listAccounts();
@@ -35,7 +36,7 @@ function welcome(accounts) {
         h('a', { href: '#/signin' }, 'Sign in on this device with an Emergency Kit'), ' · ',
         h('a', { href: app.viewerUrl }, 'Open something a patient shared with you'))),
     accounts.length ? h('section.accounts', h('h2', 'On this device'),
-      h('div.cards', accounts.map((a) => h('a.card.account', { href: `#/unlock/${a.acct}` }, icon('lock'), h('div', h('strong', a.label || 'Unnamed vault'), h('span.muted', `Created ${new Date(a.createdAt).toLocaleDateString()}`)))))) : null,
+      h('div.cards', accounts.map((a) => h('a.card.account', { href: `#/unlock/${a.acct}` }, icon('lock'), h('div', h('strong', a.label || 'Unnamed vault'), h('span.muted', `Created ${fmtDate(a.createdAt)}`)))))) : null,
     h('section.features',
       feature('lock', 'Encrypted before it is stored', 'Records are encrypted in your browser, and their keys are locked with your passphrase and a Secret Key only you have. A server that syncs them cannot read them, though it can see metadata such as which accounts share a profile and when it changes.'),
       feature('share', 'The right records for each visit', 'Choose “Dentist”, “Eye doctor”, “Pharmacy” or “Groomer” and Evolve Health suggests what they need. You review every item, set an expiry and can withdraw a link.'),
@@ -227,7 +228,7 @@ export function kitPage(app, query) {
   return h('div.page.kit',
     isNew ? h('div.callout.ok.no-print', icon('check'), h('div', h('strong', 'Your vault is ready.'), h('p', 'Save your Emergency Kit before you add records. You need it to sign in on another device or to recover if this browser’s data is cleared.'))) : null,
     h('article.kit-sheet',
-      h('header', icon('heart', { size: 28 }), h('div', h('h1', 'Evolve Health Emergency Kit'), h('p', `Printed ${new Date().toLocaleDateString(undefined, { dateStyle: 'long' })}${rec.label ? ` for ${rec.label}` : ''}`))),
+      h('header', icon('heart', { size: 28 }), h('div', h('h1', 'Evolve Health Emergency Kit'), h('p', `Printed ${fmtDate(Date.now())}${rec.label ? ` for ${rec.label}` : ''}`))),
       h('div.kit-grid',
         h('dl',
           h('dt', 'Account ID'), h('dd.mono', rec.acct),

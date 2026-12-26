@@ -1,7 +1,7 @@
 // Recording an appointment, and the visit page: recordings, transcript and highlights.
 import { fill, h, icon, button, field, toast, clear, confirmDialog, modal, pickFiles, readFileBytes, downloadBlob } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
-import { VISIT_TYPES, fmtDate } from '../../health/model.mjs';
+import { VISIT_TYPES, fmtDate, plural } from '../../health/model.mjs';
 import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech } from '../recorder.mjs';
 import { parseTranscript, highlights, fmtClock, followUpDate, HIGHLIGHT_LIMIT } from '../../health/transcript.mjs';
 import { fromUtf8 } from '../../lib/bytes.mjs';
@@ -178,7 +178,7 @@ export async function visitDetail(app, space, r) {
     players.push(p);
     box.append(button(`Play recording${d.recordings.length > 1 ? ` ${i + 1}` : ''} (${fmtClock(rec.duration)})`, async () => { try { await p.load(); p.audio.play().catch(() => {}); } catch (err) { toast(err.message, 'error'); } }, { iconName: 'play' }));
     blocks.push(h('section.panel.recording', h('h2', icon('mic'), ` Recording${d.recordings.length > 1 ? ` ${i + 1}` : ''}`),
-      h('p.muted', `${fmtClock(rec.duration)} · recorded ${new Date(rec.at).toLocaleString()} · ${rec.consent ? 'consent confirmed' : 'consent not recorded'}`),
+      h('p.muted', `${fmtClock(rec.duration)} · recorded ${fmtDate(rec.at, true)} · ${rec.consent ? 'consent confirmed' : 'consent not recorded'}`),
       box,
       rec.markers?.length ? h('ol.marks', rec.markers.map((m) => h('li', h('button.link', { type: 'button', onClick: () => seek(m.t, i) }, h('span.t', fmtClock(m.t)), ` ${m.label}`)))) : null));
   }
@@ -235,5 +235,5 @@ async function addTranscript(space, r) {
   const segments = parseTranscript(result);
   const d = structuredClone(space.get(r.rid).data);
   d.transcript = segments;
-  await saveVisit(space, d, r.rid, `Transcript saved (${segments.length} lines)`);
+  await saveVisit(space, d, r.rid, `Transcript saved (${plural(segments.length, 'line')})`);
 }
