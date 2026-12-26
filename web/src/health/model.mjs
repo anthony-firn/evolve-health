@@ -48,37 +48,42 @@ export const SENSITIVE = {
 export const SENSITIVE_TERMS = {
   mental: [
     'depress*', 'antidepressant', 'anxiety', 'anxious', 'panic*', 'bipolar', 'schizo*', 'psychosis', 'psychotic',
-    'ptsd', 'post traumatic stress', 'posttraumatic stress', 'obsessive compulsive', 'ocd', 'adhd',
+    'ptsd', 'post traumatic stress', 'posttraumatic stress', 'obsessive compulsive', 'ocd', 'adhd', 'attention deficit',
     'eating disorder', 'anorexia nervosa', 'bulimi*', 'suicid*', 'self harm',
-    'psychiat*', 'psychotherap*', 'psychologist', 'therapy', 'therapies', 'therapist',
+    'psychiat*', 'psychotherap*', 'psychologist', 'therapy', 'therapies', 'therapist', 'therapeutic session',
     'counseled', 'counselled', 'counseling', 'counselling', 'counselor', 'counsellor',
     'sertraline', 'zoloft', 'fluoxetine', 'prozac', 'escitalopram', 'lexapro', 'bupropion', 'wellbutrin',
     'lithium', 'quetiapine', 'xanax', 'adderall', 'ketamine', 'esketamine', 'spravato',
+    'alprazolam', 'seroquel', 'trazodone', 'desyrel', 'citalopram', 'celexa', 'duloxetine', 'cymbalta', 'venlafaxine', 'effexor',
+    'clonazepam', 'klonopin', 'lorazepam', 'ativan', 'aripiprazole', 'abilify', 'methylphenidate', 'ritalin', 'concerta', 'vyvanse', 'lisdexamfetamine',
   ],
   reproductive: [
     'pregnan*', 'prenatal*', 'postpartum', 'obstetric*', 'miscarri*', 'abortion', 'mifepristone', 'misoprostol',
     'plan b', 'morning after pill', 'contracept*', 'birth control', 'iud', 'ivf', 'in vitro fertili*', 'fertility', 'infertil*',
+    'vasectom*', 'tubal ligation', 'stillbirth', 'stillborn', 'nexplanon', 'mirena', 'depo provera',
   ],
   sexual: [
     'sexual*', 'erectile', 'sildenafil', 'viagra', 'tadalafil', 'cialis',
     'hormone therapy', 'hormone replacement therapy', 'gender affirming', 'gender dysphoria', 'transgender',
+    'testosterone therap*', 'testosterone replacement therap*', 'estrogen therap*', 'estrogen replacement therap*', 'oestrogen therap*', 'oestrogen replacement therap*',
     'feminizing', 'feminising', 'masculinizing', 'masculinising',
   ],
   substance: [
     'substance use', 'substance abuse', 'substance misuse', 'substance dependence', 'substance related', 'psychoactive substance',
     'chemical dependen*', 'addict*', 'overdose*', 'detox*', 'rehab', 'drug rehabilitation', 'alcohol rehabilitation',
-    'alcohol use', 'alcohol abuse', 'alcohol dependence', 'alcoholism', 'alcoholics anonymous', 'narcotics anonymous',
-    'opioid use', 'opioid abuse', 'opioid dependence', 'opioid replacement therapy', 'opioid substitution therapy', 'opioid agonist therapy',
-    'naloxone', 'narcan', 'naltrexone', 'buprenorphine', 'suboxone', 'methadone',
+    'alcohol use', 'alcohol user', 'alcohol used', 'alcohol abuse', 'alcohol dependence', 'alcoholism', 'alcoholics anonymous', 'narcotics anonymous',
+    'opioid use', 'opioid user', 'opioid abuse', 'opioid dependence', 'opioid replacement therapy', 'opioid substitution therapy', 'opioid agonist therapy',
+    'use disorder', 'drug use', 'drug user', 'drug abuse',
+    'naloxone', 'narcan', 'naltrexone', 'vivitrol', 'buprenorphine', 'suboxone', 'subutex', 'sublocade', 'methadone',
   ],
   genetic: [
-    'genetic*', 'genomic*', 'genome*', 'gene test*', 'gene therap*', 'dna test*', 'brca*', 'apoe*', 'huntington*',
+    'genetic*', 'genomic*', 'genome*', 'pharmacogen*', 'gene test*', 'gene therap*', 'dna test*', 'brca*', 'apoe*', 'huntington*',
     '23andme', 'ancestrydna', 'ancestry dna', 'carrier screen*',
   ],
   hiv: [
     'hiv', 'human immunodeficiency virus', '=AIDS', 'prep', '=PrEP', 'pre exposure prophylaxis', 'post exposure prophylaxis',
     'truvada', 'descovy', 'biktarvy', 'apretude', 'emtricitabine', 'tenofovir', 'cabotegravir', 'chlamydi*', 'gonorrh*', 'gonococc*', 'syphili*', 'herpes*', 'hpv*',
-    'std', 'sti', 'sexually transmitted', 'venereal',
+    'hsv', 'trichomon*', 'std', 'sti', 'sexually transmitted', 'venereal',
   ],
 };
 // Phrases that hold one of a category's words and are clearly never about that category. They are taken out
@@ -87,7 +92,7 @@ const NOT_SENSITIVE_TERMS = {
   mental: [
     ...['physical', 'occupational', 'speech', 'respiratory', 'radiation', 'oxygen', 'massage', 'vision', 'antibiotic', 'insulin',
       'steroid', 'biologic', 'targeted', 'laser', 'cpap', 'compression', 'wound', 'iv', 'infusion', 'medication',
-      'replacement', 'hormone', 'gene'].map((w) => `${w} therap*`), // hormone, gene: suggested as sexual or genetic instead
+      'replacement', 'hormone', 'testosterone', 'estrogen', 'oestrogen', 'gene'].map((w) => `${w} therap*`), // hormones, gene: asked as sexual or genetic
     'genetic counsel*', 'financial counsel*', 'respiratory depression', 'st depression', 'st segment depression', 'marrow depression',
     'depressed skull fracture', 'depressed fracture', 'tongue depressor', 'panic button', 'lithium batter*', 'lithium button batter*', 'lithium ion',
   ],

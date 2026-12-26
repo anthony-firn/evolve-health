@@ -450,6 +450,26 @@ test('"prep" asks, apart from a procedure\'s prep; HIV medicines ask by name', (
   for (const name of ['Prep for surgery', 'Prep for colonoscopy', 'Prep for a colonoscopy', 'Bowel prep for colonoscopy']) assert.deepEqual(suggestSensitive('condition', { name }), [], name);
 });
 
+test('more phrases and medicines ask about a private topic', () => {
+  const asks = {
+    mental: [
+      'Therapeutic session with Dr. Kim', 'Attention deficit hyperactivity disorder', 'Attention-deficit/hyperactivity disorder',
+      'Alprazolam', 'Seroquel', 'Trazodone', 'Desyrel', 'Citalopram', 'Celexa', 'Duloxetine', 'Cymbalta', 'Venlafaxine', 'Effexor XR',
+      'Clonazepam', 'Klonopin', 'Lorazepam', 'Ativan', 'Aripiprazole', 'Abilify', 'Methylphenidate', 'Ritalin', 'Concerta', 'Vyvanse', 'Lisdexamfetamine',
+    ],
+    substance: ['Alcohol user', 'Alcohol used to cope', 'Opioid user', 'Cannabis use disorder', 'Stimulant use disorder', 'Drug use', 'IV drug use', 'Drug user', 'Drug abuse', 'Subutex', 'Sublocade', 'Vivitrol'],
+    hiv: ['HSV-2', 'HSV2 IgG', 'Trichomoniasis', 'Trichomonas vaginalis'],
+    reproductive: ['Vasectomy', 'Tubal ligation', 'Stillbirth', 'Stillborn', 'Nexplanon', 'Mirena', 'Depo-Provera', 'Depo Provera shot'],
+    genetic: ['Pharmacogenomic test', 'Pharmacogenetic testing'],
+    sexual: ['Testosterone replacement therapy', 'Estrogen replacement therapy', 'Oestrogen replacement therapy', 'Testosterone therapy', 'Estrogen therapy'],
+  };
+  for (const [category, names] of Object.entries(asks)) for (const name of names) assert.ok(suggestSensitive('condition', { name }).includes(category), `${name} suggests ${category}`);
+  // hormone treatments ask as sexual health, not as mental health "therapy"
+  assert.deepEqual(suggestSensitive('medication', { name: 'Testosterone', reason: 'Testosterone replacement therapy' }), ['sexual']);
+  assert.deepEqual(suggestSensitive('condition', { name: 'Estrogen replacement therapy' }), ['sexual']);
+  for (const name of ['Therapeutic', 'Therapeutic range', 'Nicotine replacement therapy', 'Enzyme replacement therapy', 'Drug used for nausea']) assert.deepEqual(suggestSensitive('condition', { name }), [], name);
+});
+
 test('a recorded appointment asks about a private topic once, and an edit only about new words', () => {
   const saved = { type: 'Therapy or counseling', provider: 'Dr. Ames' };
   assert.deepEqual(unaskedSensitive('visit', saved), ['mental']);
