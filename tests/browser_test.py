@@ -504,6 +504,21 @@ def main():
             expect(rosa.locator('input[autocomplete=current-password]')).to_be_visible()
             unlock_rosa()
             assert visits() == before + 1
+            # a recording whose appointment cannot be written (here she became a viewer once the file was stored) keeps no
+            # encrypted parts, so a failed save, or each "Try again", leaves no copy behind
+            kept = rosa.evaluate(chunks, pid)
+            record_visit()
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then((m) => {
+                const space = m.app.vault.space(id), save = space.saveFile;
+                space.saveFile = async function (...a) { delete this.saveFile; const file = await save.apply(this, a); this.canWrite = () => false; return file; };
+            })""", pid)
+            rosa.click('button:has-text("Stop and save")')
+            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('You can view this profile but not change it')
+            assert rosa.evaluate(chunks, pid) == kept, 'the encrypted parts of a recording that could not be written were kept'
+            rosa.evaluate("(id) => import('./src/ui/main.mjs').then(({ app }) => { delete app.vault.space(id).canWrite; })", pid)
+            rosa.click('button:has-text("Try again")')
+            rosa.wait_for_selector('.recording', timeout=15000)
+            assert rosa.evaluate(chunks, pid) > kept
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')

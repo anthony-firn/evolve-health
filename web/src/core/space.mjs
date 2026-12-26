@@ -149,7 +149,16 @@ export class Space {
     return changed;
   }
 
+  /** An error thrown before anything is stored says so (`unwritten`), so a caller can delete files it stored for it. */
   async write(kind, data, rid = randomId(12), del = false) {
+    const env = await this.sealOp(kind, data, rid, del).catch((err) => { if (err instanceof Error) err.unwritten = true; throw err; });
+    await this.db.addOps(this.id, [env]);
+    await this.ingest([env]);
+    return rid;
+  }
+
+  /** The operation, checked, sealed and signed; nothing is stored. */
+  async sealOp(kind, data, rid, del) {
     if (!this.canWrite()) throw new Error('You can view this profile but not change it');
     const json = JSON.stringify({ rid, kind, data, del, hlc: this.clock.now() });
     const stored = JSON.parse(json).data;
@@ -160,9 +169,7 @@ export class Space {
     const env = { v: 1, space: this.id, id: randomId(16), epoch: this.epoch, author: this.session.acct };
     env.c = b64url(await seal(key, pad(utf8(json)), opAad(env)));
     env.sig = b64url(await sign(this.session.signer, opSigned(env)));
-    await this.db.addOps(this.id, [env]);
-    await this.ingest([env]);
-    return rid;
+    return env;
   }
 
   put(kind, data, rid) { return this.write(kind, data, rid); }
