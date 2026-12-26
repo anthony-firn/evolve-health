@@ -351,7 +351,7 @@ export class Vault {
     const keys = { 1: newEpochKey() };
     const membership = await newMembership(this.session, id, profile.kind, [...this.keyring.nodes]);
     membership.keyCheck = await epochKeyCheck(id, 1, keys[1]);
-    if (membership.home) membership.homeId = await this.nodeId(membership.home);
+    if (membership.home) membership.homeId = await this.homeIdOf(membership.home, membership.nodes);
     if (membership.homeId === undefined) delete membership.homeId;
     membership.meta = await sealMeta(membership, keys, { names: { [this.session.acct]: this.keyring.name || 'Owner' } });
     const signed = await signMembership(this.session, membership);
@@ -418,6 +418,18 @@ export class Vault {
   async nodeId(url) {
     const id = (await this.client(url).info().catch(() => null))?.id;
     return typeof id === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(id) ? id : undefined;
+  }
+
+  /**
+   * The id to name home node `url` by in a document listing `nodes`: the one it gives, unless another of them gives it
+   * too (a node naming itself with another's id), and undefined then or without an answer. Re-linking a home node
+   * makes the same check, and says which (relinkHome).
+   */
+  async homeIdOf(url, nodes) {
+    const id = await this.nodeId(url);
+    if (!id) return undefined;
+    for (const n of nodes) if (n !== url && await this.nodeId(n) === id) return undefined;
+    return id;
   }
 
   /**
@@ -944,7 +956,7 @@ export class Vault {
     if (!next.nodes?.length) { delete next.home; delete next.homeId; } else {
       if (next.home === undefined) next.home = homeOf(base) ?? homeOf(next); // written down, so adding a node never moves it
       if (next.home !== homeOf(base)) { next.homeMoved = next.version; delete next.homeId; } // see checkMembership
-      if (next.homeId === undefined && next.owner === this.session.acct) next.homeId = await this.nodeId(next.home); // how it knows itself
+      if (next.homeId === undefined && next.owner === this.session.acct) next.homeId = await this.homeIdOf(next.home, next.nodes); // how it knows itself
       if (next.homeId === undefined) delete next.homeId;
     }
     // Viewers listed before write windows existed keep the window they had: up to the last change.
@@ -1145,16 +1157,15 @@ export class Vault {
    * node's id (`homeId`, by which the node knows it is home), as an ordinary change; it is missing when the node did
    * not answer `/v1/info` at the change that named it. Only once a newer app wrote `home`: a profile an older app
    * still changes stays as it is. Tried every few minutes at most, and only with the id the node gives now, never one
-   * another of the profile's nodes gives (see relinkHome): no answer, and nothing changes.
+   * another of the profile's nodes gives (homeIdOf): no answer, and nothing changes.
    */
   async nameHome(space, url) {
     const doc = space.membership;
     if (doc.owner !== this.session.acct || doc.home !== url || doc.homeId !== undefined) return;
     if (Date.now() - (this.homeNamed.get(space.id) || 0) < KEM_RETRY_MS) return;
     this.homeNamed.set(space.id, Date.now());
-    const id = await this.nodeId(url);
+    const id = await this.homeIdOf(url, doc.nodes);
     if (!id) return;
-    for (const n of doc.nodes) if (n !== url && await this.nodeId(n) === id) return;
     await this.updateMembership(space, (d) => {
       if (d.home !== url || d.homeId !== undefined) throw new MembershipError('conflict'); // changed meanwhile
       return { ...d, homeId: id };

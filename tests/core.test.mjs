@@ -3145,3 +3145,37 @@ test('an approval made while another device lists the person without saying when
     assert.equal(memberOf(s.onLaptop.membership, req.acct)?.role, 'contributor');
   } finally { for (const v of s.all) v.lock(); }
 });
+
+// A home node that gives another of the profile's nodes' id is not named by it, whichever change names it.
+for (const [what, make] of [
+  ['making a profile', async (owner, url2) => (await owner.createProfile({ kind: 'person', name: 'Sky' })).membership],
+  ['moving the home node', async (owner, url2, give) => {
+    give.lie = false;
+    const profile = await owner.createProfile({ kind: 'person', name: 'Sky' });
+    await sync(owner);
+    give.lie = true;
+    await owner.addNode(url2, { home: true });
+    assert.equal(homeOf(profile.membership), url2);
+    return profile.membership;
+  }],
+]) {
+  test(`${what} does not name the home node by an id another of the profile\u2019s nodes gives`, async () => {
+    await withSecondNode(async (url2) => {
+      const owner = await account('Sky');
+      quiet(owner);
+      try {
+        await owner.addNode(url);
+        await owner.addNode(url2);
+        const ids = new Map([[url, await owner.nodeId(url)], [url2, await owner.nodeId(url2)]]);
+        const give = { lie: true }; // the node to be home gives the other node's id
+        const real = owner.nodeId.bind(owner);
+        owner.nodeId = async (u) => {
+          const home = what === 'making a profile' ? url : url2;
+          return give.lie && u === home ? ids.get(home === url ? url2 : url) : real(u);
+        };
+        const doc = await make(owner, url2, give);
+        assert.equal(doc.homeId, undefined, 'not named by id');
+      } finally { owner.lock(); }
+    });
+  });
+}

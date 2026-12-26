@@ -111,8 +111,8 @@ device whose document changed meanwhile on a profile without nodes. A key replac
 grants are not made again (the next sync works out what is still due), and an approval is refused, on any try,
 once the document lists the person as added or removed after the request came in (see the keyring above).
 A 422 is a rule the document breaks. Devices write `home`, and `homeId`
-from the home node's `/v1/info`, down in the first change they make, and set `homeMoved` to the version that moves
-the home node. A node that answers 401 "Unknown account" (it lost its data, or went back to a backup) is given the
+from the home node's `/v1/info` (never an id another of the profile's nodes also gives), down in the first change
+they make, and set `homeMoved` to the version that moves the home node. A node that answers 401 "Unknown account" (it lost its data, or went back to a backup) is given the
 account again (`PUT /v1/accounts/:acct`), and the request is made once more. Only the owner sets or changes
 `homeId`. When the home node's id differs from the document's (its 404 and `/v1/info`, or the `node` field of `GET
 /v1/spaces/:space`), the owner is asked to confirm re-linking it: once registered there again, never to an id
