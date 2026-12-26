@@ -2704,3 +2704,67 @@ for (const [what, decide] of Object.entries({
     } finally { for (const v of s.all) v.lock(); }
   });
 }
+
+// A change made again on top of a newer document is checked against that document: a manager demoted meanwhile is
+// refused, and a manager removed meanwhile has lost the profile, so nothing is made again.
+for (const [what, decide, outcome] of [
+  ['demoted', (s) => s.phone.changeRole(s.profile, s.manager.session.acct, 'contributor'),
+    async (s, changing, made) => {
+      await assert.rejects(changing, /That change is not allowed \(signer cannot change members\)/);
+      assert.equal(made(), 2, 'made again on top of the demotion, which refuses it');
+    }],
+  ['removed', (s) => s.phone.removeMember(s.profile, s.manager.session.acct),
+    async (s, changing, made) => {
+      await assert.rejects(changing, (err) => err instanceof MembershipError && err.reason === 'conflict');
+      assert.equal(made(), 1, 'not made again');
+      assert.equal(s.manager.space(s.profile.id), null, 'the profile is gone from the manager\u2019s device');
+    }],
+]) {
+  test(`a manager's change made while the owner ${what} them changes nothing`, async () => {
+    const s = await ownerTwoDevices('Uli');
+    try {
+      let count = 0;
+      s.manager.prepareMembership = function (...args) { count++; return Vault.prototype.prepareMembership.apply(this, args); };
+      const onManager = s.manager.space(s.profile.id);
+      const { gate, release } = gated();
+      const begun = holdNext(crypto.subtle, 'encrypt', gate); // in the manager's change, after it copied the document
+      const changing = s.manager.changeRole(onManager, s.helper.session.acct, 'viewer');
+      await begun;
+      await decide(s);
+      await s.manager.syncAll();
+      const decided = s.profile.membership;
+      release();
+      await outcome(s, changing, () => count);
+      assert.equal((await docAt(s.phone, url, s.profile.id)).sig, decided.sig, 'the owner\u2019s change stays');
+    } finally { for (const v of s.all) v.lock(); }
+  });
+}
+
+test('a re-link confirmed while the owner moves the home node elsewhere does not give the new home the old one\u2019s id', async () => {
+  const [A, B] = [await restartableNode(), await restartableNode()];
+  const owner = await account('Vi');
+  quiet(owner);
+  try {
+    await owner.addNode(A.url);
+    await owner.addNode(B.url);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Vi' });
+    await sync(owner);
+    await A.wipe();
+    await owner.syncAll();
+    assert.match(owner.nodeStatus.get(A.url).error, /seems to have lost its data: confirm to re-link it/);
+    const { gate, release } = gated();
+    const begun = holdNext(owner, 'updateMembership', gate);
+    const relinking = owner.relinkHome(profile);
+    await begun;
+    await owner.addNode(B.url, { home: true });
+    const moved = profile.membership;
+    assert.equal(homeOf(moved), B.url);
+    release();
+    await assert.rejects(relinking, (err) => err instanceof MembershipError && err.reason === 'conflict');
+    assert.equal(profile.membership.sig, moved.sig, 'nothing changed');
+    assert.equal((await docAt(owner, B.url, profile.id)).homeId, moved.homeId, 'the new home keeps its own id');
+  } finally {
+    owner.lock();
+    for (const n of [A, B]) await n.close();
+  }
+});
