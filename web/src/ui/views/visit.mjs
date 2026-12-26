@@ -9,6 +9,7 @@ import { saveOverOk, askPrivate } from './forms.mjs';
 
 const MARKS = [['medication', 'Medicine', 'pill'], ['instruction', 'Instruction', 'note'], ['followup', 'Follow-up', 'calendar'], ['question', 'Question', 'chat'], ['important', 'Important', 'flag']];
 const CONSENT = 'Everyone in the conversation agreed to be recorded.';
+let unsaved = null; // a recording whose save the person left the page during: the record page shows it again
 
 /** Save a change to an appointment; a save that fails says why and changes nothing. */
 async function saveVisit(space, d, rid, done) {
@@ -20,7 +21,8 @@ export async function recorder(app, space, rid) {
   const pk = space.membership.kind;
   if (!space.canWrite()) return h('div', h('h1', 'View only'), h('p', 'You can view this profile but not add recordings.'));
   const existing = rid ? space.get(rid) : null;
-  const root = h('div.page-inner.recorder');
+  let root = h('div.page-inner.recorder');
+  if (unsaved?.space === space.id) { appState.hold = true; const show = unsaved.show; unsaved = null; return show(root); }
   const providers = space.list('provider').map((p) => p.data.name);
   const setup = { type: existing?.data.type || VISIT_TYPES[pk][0], provider: existing?.data.provider || '', reason: existing?.data.reason || '' };
   appState.hold = true;
@@ -96,34 +98,41 @@ export async function recorder(app, space, rid) {
       clearInterval(tick);
       speech?.stop();
       wake?.release?.().catch?.(() => {});
-      appState.recording = false;
-      if (!save) { rec.cancel(); go(`#/p/${space.id}`); return; }
+      if (!save) { appState.recording = false; rec.cancel(); go(`#/p/${space.id}`); return; }
       fill(root, h('div.spinner', h('span.dot'), h('span', 'Encrypting the recording…')));
       const audio = await rec.stop();
       const name = `appointment-${new Date().toISOString().slice(0, 10)}.${audio.type.includes('mp4') ? 'm4a' : audio.type.includes('ogg') ? 'ogg' : 'webm'}`;
+      const here = location.hash;
+      const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message))),
+        h('div.actions', button('Download the recording', () => downloadBlob(new Blob([audio.bytes], { type: audio.type }), name)), button('Try again', store, { kind: 'primary' })));
       const store = async () => {
+        appState.recording = true; // no auto-lock until it is saved or the page offers it again: a lock would lose the audio
         try {
           if (existing && !(await saveOverOk(space, existing.rid))) throw new Error('You chose to keep the newer change to this appointment.');
-          const file = await space.saveFile(audio.bytes, { name, type: audio.type });
-          const recording = { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() };
           const base = existing ? structuredClone(space.get(existing.rid).data) : {
             date: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16), status: 'finished', ...setup,
           };
-          base.recordings = [...(base.recordings || []), recording];
-          if (segments.length) base.transcript = [...(base.transcript || []), ...segments.map((s) => ({ ...s, rec: base.recordings.length - 1 }))];
+          const n = (base.recordings || []).length;
+          if (segments.length) base.transcript = [...(base.transcript || []), ...segments.map((s) => ({ ...s, rec: n }))];
           if (notes.value.trim()) base.summary = [base.summary, notes.value.trim()].filter(Boolean).join('\n');
           if (pk === 'person') { // as the record form does: ask about a private topic, for an appointment already saved only about new words
             const ask = unaskedSensitive('visit', base, base.sensitive, existing ? sensitiveWords('visit', space.get(existing.rid).data) : undefined);
-            if (ask.length && await askPrivate(ask)) base.sensitive = [...(base.sensitive || []), ...ask];
+            const yes = ask.length ? await askPrivate(ask) : false;
+            if (yes === undefined) throw new Error('The question about a private topic was closed before it was answered.');
+            if (yes) base.sensitive = [...(base.sensitive || []), ...ask];
           }
+          const file = await space.saveFile(audio.bytes, { name, type: audio.type });
+          base.recordings = [...(base.recordings || []), { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() }];
           const id = await space.put('visit', base, existing?.rid);
           appState.hold = false;
           toast('Recording saved and encrypted');
           go(`#/p/${space.id}/r/${id}`);
         } catch (err) { // the audio is still here: save it again, or keep a copy
-          fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', err.message))),
-            h('div.actions', button('Download the recording', () => downloadBlob(new Blob([audio.bytes], { type: audio.type }), name)), button('Try again', store, { kind: 'primary' })));
-        }
+          if (location.hash !== here && app.vault.session) { // left the page while it asked: go back to the recording
+            unsaved = { space: space.id, show: (page) => { root = page; notSaved(err.message); return root; } };
+            go(here);
+          } else notSaved(err.message); // after a lock nothing is kept
+        } finally { appState.recording = false; }
       };
       await store();
     };

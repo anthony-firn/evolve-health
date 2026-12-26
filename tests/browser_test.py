@@ -131,6 +131,7 @@ def main():
             rosa.wait_for_selector('h1:has-text("Sulfa drugs")')
             assert rosa.locator('.callout.private').count() == 0, 'an allergy with hives was marked private'
             profile_url = rosa.url.split('/r/')[0]
+            pid = profile_url.split('#/p/')[1]
             # a record about a private topic is marked private only when she says so
             rosa.goto(profile_url + '/new/medication')
             rosa.fill('input[placeholder="e.g. Lisinopril"]', 'Sertraline')
@@ -205,17 +206,45 @@ def main():
                 else:
                     assert rosa.locator('.callout.private').count() == 0, f'{name} was marked private after unticking'
             # recording a "Therapy or counseling" appointment asks the same question
-            rosa.goto(profile_url + '/record')
-            rosa.select_option('.form-grid select', 'Therapy or counseling')
-            rosa.check('.consent input[type=checkbox]')
-            rosa.click('button:has-text("Start recording")')
-            rosa.wait_for_selector('text=Mark a moment')
-            rosa.wait_for_timeout(1200)
-            rosa.click('button:has-text("Stop and save")')
+            def visits():
+                return rosa.evaluate("(id) => import('./src/ui/main.mjs').then(({ app }) => app.vault.space(id).list('visit').length)", pid)
+            def record_therapy():
+                rosa.goto(profile_url + '/record')
+                rosa.select_option('.form-grid select', 'Therapy or counseling')
+                rosa.check('.consent input[type=checkbox]')
+                rosa.click('button:has-text("Start recording")')
+                rosa.wait_for_selector('text=Mark a moment')
+                rosa.wait_for_timeout(1200)
+                rosa.click('button:has-text("Stop and save")')
+                expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            before = visits()
+            # a lock while it asks saves nothing
+            record_therapy()
+            rosa.evaluate("import('./src/ui/main.mjs').then((m) => m.lockNow())")
+            expect(rosa.locator('dialog')).to_have_count(0)
+            rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
+            rosa.click('button:has-text("Unlock")')
+            rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
+            assert visits() == before, 'a recording was saved after the vault locked during its question'
+            # Escape saves nothing and keeps the audio: download it, or try again
+            record_therapy()
+            rosa.keyboard.press('Escape')
+            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('The recording was not saved')
+            assert visits() == before, 'a recording was saved after its question was closed'
+            with rosa.expect_download() as download:
+                rosa.click('button:has-text("Download the recording")')
+            assert download.value.suggested_filename.startswith('appointment-'), download.value.suggested_filename
+            # leaving the page while it asks comes back to the recording
+            rosa.click('button:has-text("Try again")')
             expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            rosa.go_back()
+            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('The recording was not saved')
+            assert visits() == before, 'a recording was saved after its page was left'
+            rosa.click('button:has-text("Try again")')
             rosa.click('dialog button:has-text("Mark it private")')
             rosa.wait_for_selector('.recording', timeout=15000)
             expect(rosa.locator('.callout.private')).to_contain_text('Mental health')
+            assert visits() == before + 1
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')
