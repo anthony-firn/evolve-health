@@ -85,6 +85,7 @@ export async function render({ keepScroll = false } = {}) {
   renderChrome();
   if (keepScroll) window.scrollTo(0, scroll); else window.scrollTo(0, 0);
   if (!keepScroll) main.querySelector('[autofocus]')?.focus();
+  if (removal && !keepScroll) offerRemoval(); // on a new page or after unlocking, not on every redraw
 }
 
 function renderChrome() {
@@ -163,21 +164,33 @@ export function bindVault() {
   app.vault.on((what) => {
     if (what === 'request') toast('Someone accepted an invite and is waiting for your approval');
     if (what === 'joined') toast('Access granted: a shared profile was added');
-    if (what === 'undone') offerRemoval(app.vault.undone);
+    if (what === 'undone') { removal = { acct: app.vault.session.acct, id: app.vault.undone.space.id, accts: app.vault.undone.accts }; offerRemoval(); }
     scheduleRender();
   });
 }
 
-/** A removal made at the same moment as another change did not hold (Vault.applyMembership): offer to make it again. */
-async function offerRemoval({ space, accts }) {
-  const names = (await app.vault.members(space)).filter((m) => accts.includes(m.acct)).map((m) => m.name);
-  if (!names.length) return;
-  const body = `${names.join(', ')} can open ${space.profile.name || 'this profile'} again: they were removed at the same moment as another change to who has access, and that change was kept. What was written here after their removal stays hidden from them.`;
-  if (!await confirmDialog('A removal did not hold', body, { ok: 'Remove again', danger: true })) return;
+// A removal made at the same moment as another change did not hold (Vault.applyMembership): offer to make it again.
+// The offer stays until it is answered: closed by a lock, a page change or Escape, it comes back on the next page.
+let removal = null;
+let offering = false;
+async function offerRemoval() {
+  const space = removal && app.vault.session?.acct === removal.acct ? app.vault.space(removal.id) : null;
+  if (!space || offering) return;
+  offering = true;
   try {
-    for (const acct of accts) if (space.membership.members.some((m) => m.acct === acct)) await app.vault.removeMember(space, acct);
-    toast('Removed');
-  } catch (err) { toast(err.message, 'error'); }
+    const { accts } = removal;
+    const names = (await app.vault.members(space)).filter((m) => accts.includes(m.acct)).map((m) => m.name);
+    if (!names.length) { removal = null; return; }
+    const body = `${names.join(', ')} can open ${space.profile.name || 'this profile'} again: they were removed at the same moment as another change to who has access, and that change was kept. What was written here after their removal stays hidden from them.`;
+    const again = await confirmDialog('A removal did not hold', body, { ok: 'Remove again', danger: true });
+    if (again === undefined) return;
+    removal = null;
+    if (!again) return;
+    try {
+      for (const acct of accts) if (space.membership.members.some((m) => m.acct === acct)) await app.vault.removeMember(space, acct);
+      toast('Removed');
+    } catch (err) { toast(err.message, 'error'); }
+  } finally { offering = false; }
 }
 
 /** Swap in a different vault (the in-memory sample). */

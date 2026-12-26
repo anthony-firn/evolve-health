@@ -310,6 +310,23 @@ def main():
             shot(rosa, 'e2e-03-approve')
             rosa.click('button:has-text("Approve")')
             rosa.wait_for_selector('text=now has access')
+            # a removal that did not hold is offered again after a lock, until it is answered
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then(async ({ app }) => {
+                const space = app.vault.space(id);
+                const other = (await app.vault.members(space)).find((m) => m.acct !== app.vault.session.acct);
+                app.vault.undone = { space, accts: [other.acct] };
+                app.vault.emit('undone');
+            })""", pid)
+            expect(rosa.locator('dialog')).to_contain_text('A removal did not hold')
+            rosa.evaluate("import('./src/ui/main.mjs').then((m) => m.lockNow())")
+            expect(rosa.locator('dialog')).to_have_count(0)
+            rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
+            rosa.click('button:has-text("Unlock")')
+            expect(rosa.locator('dialog')).to_contain_text('A removal did not hold', timeout=60000)
+            rosa.click('dialog button:has-text("Cancel")')
+            rosa.goto(profile_url + '/access')
+            rosa.wait_for_selector('.member:has-text("Sam")')
+            expect(rosa.locator('dialog')).to_have_count(0)
 
             # ---- Sam sees Rosa's profile and records an appointment ----
             sync(sam)
