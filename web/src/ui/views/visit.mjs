@@ -1,6 +1,6 @@
 // Recording an appointment, and the visit page: recordings, transcript and highlights.
 import { fill, h, icon, button, field, toast, clear, confirmDialog, modal, pickFiles, readFileBytes, downloadBlob } from '../dom.mjs';
-import { app as appState, go } from '../main.mjs';
+import { app as appState, go, autoLockMinutes, SAVING_GRACE } from '../main.mjs';
 import { VISIT_TYPES, fmtDate, plural, unaskedSensitive, sensitiveWords } from '../../health/model.mjs';
 import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech, recordingName } from '../recorder.mjs';
 import { parseTranscript, highlights, fmtClock, followUpDate, HIGHLIGHT_LIMIT } from '../../health/transcript.mjs';
@@ -133,9 +133,11 @@ export async function recorder(app, space, rid) {
       const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message))),
         h('div.actions', button('Download the recording', () => downloadBlob(new Blob([audio.bytes], { type: audio.type }), name)), button('Try again', store, { kind: 'primary' })));
       const store = async () => {
-        appState.recording = true; // no auto-lock until it is saved or the page offers it again: a lock would lose the audio
+        appState.recording = 'saving'; // auto-lock waits longer while it asks, and its questions say a lock discards the audio
+        const minutes = autoLockMinutes() * SAVING_GRACE;
+        const note = minutes > 0 ? `If you leave this unanswered for ${plural(minutes, 'minute')}, Evolve Health locks and the recording is discarded.` : null;
         try {
-          if (existing && !(await saveOverOk(space, existing.rid))) throw new Error('You chose to keep the newer change to this appointment.');
+          if (existing && !(await saveOverOk(space, existing.rid, note))) throw new Error('You chose to keep the newer change to this appointment.');
           const base = existing ? structuredClone(space.get(existing.rid).data) : {
             date: new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16), status: 'finished', ...setup,
           };
@@ -144,7 +146,7 @@ export async function recorder(app, space, rid) {
           if (notes.value.trim()) base.summary = [base.summary, notes.value.trim()].filter(Boolean).join('\n');
           if (pk === 'person') { // as the record form does: ask about a private topic, for an appointment already saved only about new words
             const ask = unaskedSensitive('visit', base, base.sensitive, existing ? sensitiveWords('visit', space.get(existing.rid).data) : undefined);
-            const yes = ask.length ? await askPrivate(ask) : false;
+            const yes = ask.length ? await askPrivate(ask, note) : false;
             if (yes === undefined) throw new Error('The question about a private topic was closed before it was answered.');
             if (yes) base.sensitive = [...(base.sensitive || []), ...ask];
           }

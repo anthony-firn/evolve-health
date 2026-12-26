@@ -163,12 +163,14 @@ addEventListener('focusin', (e) => {
 // ---- auto-lock after inactivity ----
 let lastActive = Date.now();
 for (const ev of ['pointerdown', 'keydown', 'scroll', 'touchstart']) addEventListener(ev, () => { lastActive = Date.now(); }, { passive: true });
-setInterval(() => {
-  const s = app.vault?.session;
-  if (!s || app.recording) return;
-  const minutes = s.keyring.prefs?.autoLockMinutes ?? 10;
-  if (minutes > 0 && Date.now() - lastActive > minutes * 60000) lockNow('Locked after a period of inactivity');
-}, 15000);
+export const autoLockMinutes = () => app.vault?.session?.keyring.prefs?.autoLockMinutes ?? 10;
+export const SAVING_GRACE = 3; // a recording waiting on a question (app.recording === 'saving') waits this many times as long
+export function autoLock() {
+  if (!app.vault?.session || app.recording === true) return; // a recording goes on as long as it needs to
+  const minutes = autoLockMinutes();
+  if (minutes > 0 && Date.now() - lastActive > minutes * 60000 * (app.recording ? SAVING_GRACE : 1)) lockNow('Locked after a period of inactivity');
+}
+setInterval(autoLock, 15000);
 
 /** Take one-time secrets (Emergency Kit, invite) out of the address bar right away. */
 function captureLinks() {

@@ -5,8 +5,8 @@ import { addOptions } from './home.mjs';
 import { KINDS, PROFILE_FIELDS, SENSITIVE, unaskedSensitive, sensitiveWords, fmtSize, fmtDate, localDay, PARTIAL_DATE, STALE_NOTICE } from '../../health/model.mjs';
 
 /** Asks before saving over a newer change to `rid` that this version could not read; true to go ahead. */
-export async function saveOverOk(space, rid) {
-  return !space.hasUnread(rid) || confirmDialog('Save over a newer change?', STALE_NOTICE, { ok: 'Save anyway', danger: true });
+export async function saveOverOk(space, rid, note) {
+  return !space.hasUnread(rid) || confirmDialog('Save over a newer change?', [STALE_NOTICE, ...(note ? [note] : [])], { ok: 'Save anyway', danger: true });
 }
 
 function control(f, value, profileKind, onChange) {
@@ -28,7 +28,7 @@ function control(f, value, profileKind, onChange) {
 // Category names inside a sentence: "mental health", "HIV and STIs".
 const topics = (list) => list.map((s) => SENSITIVE[s].replace(/^[A-Z](?![A-Z])/, (c) => c.toLowerCase())).join(' or ');
 /** Asks before a record about `list` is saved: true for "Mark it private", false for "Not private", undefined when closed. */
-export const askPrivate = (list) => confirmDialog('Mark this record private?', [`It may be about ${topics(list)}.`, 'Private records are never preselected when you share, whoever you share with.'], { ok: 'Mark it private', cancel: 'Not private' });
+export const askPrivate = (list, note) => confirmDialog('Mark this record private?', [`It may be about ${topics(list)}.`, 'Private records are never preselected when you share, whoever you share with.', ...(note ? [note] : [])], { ok: 'Mark it private', cancel: 'Not private' });
 
 // Fields for a new record taken from another one (a sentence of a transcript, an appointment to follow up). They are
 // kept in memory, not in the address bar, which would put them in the browser's history; leaving the page drops them.

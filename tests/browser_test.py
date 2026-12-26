@@ -307,6 +307,28 @@ def main():
             expect(rosa.locator('input[autocomplete=current-password]')).to_be_visible()
             unlock_rosa()
             assert visits() == before, 'a recording was saved after the vault locked before it was written'
+            # auto-lock never stops a recording, waits three times as long while its question is open (which says so),
+            # then locks and saves nothing; the clock is moved forward rather than waited for
+            idle = """(minutes) => import('./src/ui/main.mjs').then((m) => {
+                const now = Date.now;
+                Date.now = () => now() + minutes * 60000;
+                try { m.autoLock(); } finally { Date.now = now; }
+                return Boolean(m.app.vault.session);
+            })"""
+            rosa.goto(profile_url + '/record')
+            rosa.select_option('.form-grid select', 'Therapy or counseling')
+            rosa.check('.consent input[type=checkbox]')
+            rosa.click('button:has-text("Start recording")')
+            rosa.wait_for_selector('text=Mark a moment')
+            assert rosa.evaluate(idle, 120), 'auto-lock stopped a recording'
+            rosa.wait_for_timeout(1200)
+            rosa.click('button:has-text("Stop and save")')
+            expect(rosa.locator('dialog')).to_contain_text('If you leave this unanswered for 30 minutes, Evolve Health locks and the recording is discarded.')
+            assert rosa.evaluate(idle, 29), 'auto-lock did not wait three times as long while the recording asked'
+            assert not rosa.evaluate(idle, 31), 'auto-lock never came while the recording asked'
+            expect(rosa.locator('dialog')).to_have_count(0)
+            unlock_rosa()
+            assert visits() == before, 'a recording was saved after auto-lock closed its question'
             # Escape saves nothing and keeps the audio: download it, or try again
             record_therapy()
             rosa.keyboard.press('Escape')
