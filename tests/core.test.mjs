@@ -2985,3 +2985,28 @@ test('only the owner stops naming the home node in a membership document', async
     assert.equal((await put(owner, byOwner, noId)).version, byOwner.version);
   } finally { for (const v of [owner, helper, manager]) v.lock(); }
 });
+
+test('the owner\u2019s device names the home node by id at sync when the document names it by address only, and leaves a document without `home` as it is', async () => {
+  const owner = await account('Eli');
+  quiet(owner);
+  try {
+    await owner.addNode(url);
+    const byAddress = await owner.createProfile({ kind: 'person', name: 'Eli' });
+    const old = await owner.createProfile({ kind: 'pet', name: 'Fig' });
+    await sync(owner);
+    const id = await owner.nodeId(url);
+    assert.ok(id && byAddress.membership.homeId === id, 'named by id when made');
+    for (const [space, drop] of [[byAddress, ['homeId']], [old, ['homeId', 'home']]]) {
+      const doc = { ...structuredClone(space.membership), version: space.membership.version + 1 };
+      for (const k of drop) delete doc[k];
+      await owner.client(url).request('PUT', `/v1/spaces/${space.id}?base=${space.membership.sig}`, { session: owner.session, body: await signMembership(owner.session, doc) });
+    }
+    await owner.syncAll(); // loads both, and names the first one's home node
+    await owner.syncAll();
+    assert.equal(byAddress.membership.homeId, id);
+    assert.equal(byAddress.membership.version, 3, 'one change: the id');
+    assert.equal((await docAt(owner, url, byAddress.id)).sig, byAddress.membership.sig, 'taken by the home node');
+    assert.equal(old.membership.version, 2, 'a document without `home` is left as it is');
+    assert.equal(old.membership.homeId, undefined);
+  } finally { owner.lock(); }
+});

@@ -216,6 +216,9 @@ export function main(args = process.argv.slice(2)) {
     const where = `http://${values.host === '0.0.0.0' ? 'localhost' : values.host}:${values.port}`;
     console.log(`Evolve Health node ${NODE_VERSION} on ${where} (data in ${resolve(values.data)})`);
     if (values.app) console.log(`App: ${where}/`);
+    if (!values['public-url']) {
+      console.warn('No --public-url: as the home node of a profile whose membership document does not name it by id yet, this node cannot tell it is the home node. Set --public-url to the address devices use for it.');
+    }
   });
   const stop = () => server.close(() => process.exit(0));
   process.on('SIGTERM', stop);

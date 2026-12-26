@@ -162,7 +162,8 @@ Locking drops it; text copies are released, not zeroed.
   id, the owner is asked to confirm re-linking it, which happens only once the account is registered there again,
   never with an id another of the profile's nodes reports, and at most once a day (other devices report it and
   wait). (A document without the id, from before it, is recognized by its home node only through a configured
-  public address, `--public-url`.) Devices take changes only from the home node, and from other nodes only a later
+  public address, `--public-url`, which a node warns about at start when it is missing; the owner's device adds the
+  id at its next sync with the home node, once a newer app has written `home`.) Devices take changes only from the home node, and from other nodes only a later
   move of it, so neither two devices at once nor a device that missed a change can undo another's change, and a
   device that missed a move cannot move the home back. A new device or an invitee takes a profile only from its
   home node: another node's document only points there, and is followed when it names the home the account's

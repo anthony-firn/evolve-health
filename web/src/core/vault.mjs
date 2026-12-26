@@ -147,6 +147,7 @@ export class Vault {
     this.upgradeTried = new Map(); // space id -> when this device last tried the key upgrade by itself
     this.grantRetried = new Map(); // space|version -> when a grant this device could not open last made it merge its keyring
     this.homeLost = new Map(); // space id -> { url, id }: the home node of a profile this account owns has a new id (relinkHome)
+    this.homeNamed = new Map(); // space id -> when this device last tried to name the home node by id (nameHome)
     this.registering = new Set(); // nodes this device is registering its account at again
   }
 
@@ -257,6 +258,7 @@ export class Vault {
     this.upgradeTried = new Map();
     this.grantRetried = new Map();
     this.homeLost = new Map();
+    this.homeNamed = new Map();
     if (notify) this.emit('lock');
   }
 
@@ -641,6 +643,7 @@ export class Vault {
     const entry = this.keyring.spaces[id];
     if (entry && pin(entry, space.membership)) await this.persistKeyring();
     if (space.canManage()) {
+      await this.nameHome(space, url);
       await this.autoUpgrade(space);
       if (!keyExposedAfterUpgrade(space.membership)) await this.catchUpGrants(space); // the rotation comes first (see syncMembership)
     }
@@ -1130,6 +1133,20 @@ export class Vault {
     if (status.waiting.length && !anyway) throw new Error(`${status.waiting.length === 1 ? 'One person needs' : `${status.waiting.length} people need`} to open Evolve Health once first`);
     await this.rotateKeys(space);
     return true;
+  }
+
+  /**
+   * During sync with the home node on the owner's device: a document naming its home node by address only gets the
+   * node's id (`homeId`, by which the node knows it is home), as an ordinary change; it is missing when the node did
+   * not answer `/v1/info` at the change that named it. Only once a newer app wrote `home`: a profile an older app
+   * still changes stays as it is. Tried every few minutes at most.
+   */
+  async nameHome(space, url) {
+    const doc = space.membership;
+    if (doc.owner !== this.session.acct || doc.home !== url || doc.homeId !== undefined) return;
+    if (Date.now() - (this.homeNamed.get(space.id) || 0) < KEM_RETRY_MS) return;
+    this.homeNamed.set(space.id, Date.now());
+    if (await this.nodeId(url)) await this.updateMembership(space, (d) => d, { retry: false }).catch(() => {}); // prepareMembership names it
   }
 
   /** During sync on the owner's or a manager's device: the key upgrade, as soon as nobody is waiting. */
