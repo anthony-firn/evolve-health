@@ -2629,6 +2629,7 @@ for (const [what, make] of Object.entries({
         const onManager = manager.space(profile.id);
         await manager.syncAll(); // the other node lacks the change yet, and takes no copy from the manager (not the signer)
         assert.equal(onManager.membership.version, profile.membership.version + 1, 'the manager has the change');
+        const mine = onManager.membership;
         await manager.removeMember(onManager, helper.session.acct);
         const removal = onManager.membership;
         await phone.syncAll();
@@ -2637,6 +2638,7 @@ for (const [what, make] of Object.entries({
         await changing;
         phone.client = real;
         assert.equal(profile.membership.sig, removal.sig, 'the newer document stays');
+        assert.equal(await epochKeyCheck(profile.id, mine.epoch, profile.rawKeys[mine.epoch]), mine.keyCheck, 'the key of its own change is kept');
         await profile.put('note', { title: 'after' });
         assert.equal((await phone.db.getOps(profile.id)).at(-1).epoch, removal.epoch, 'written with the key the removed person never had');
       } finally { for (const v of vaults) v.lock(); }
@@ -2822,8 +2824,10 @@ test('a re-link confirmed while the owner moves the home node elsewhere does not
     await A.wipe();
     await owner.syncAll();
     assert.match(owner.nodeStatus.get(A.url).error, /seems to have lost its data: confirm to re-link it/);
+    const bases = [];
+    owner.prepareMembership = function (space, change, base) { bases.push(base); return Vault.prototype.prepareMembership.call(this, space, change, base); };
     const { gate, release } = gated();
-    const begun = holdNext(owner, 'updateMembership', gate);
+    const begun = holdNext(owner, 'publishOrThrow', gate); // the re-link, made on the document before the move
     const relinking = owner.relinkHome(profile);
     await begun;
     await owner.addNode(B.url, { home: true });
@@ -2831,6 +2835,7 @@ test('a re-link confirmed while the owner moves the home node elsewhere does not
     assert.equal(homeOf(moved), B.url);
     release();
     await assert.rejects(relinking, (err) => err instanceof MembershipError && err.reason === 'conflict');
+    assert.ok(bases.some((b) => b.sig === moved.sig), 'made again on top of the move, where it no longer fits');
     assert.equal(profile.membership.sig, moved.sig, 'nothing changed');
     assert.equal((await docAt(owner, B.url, profile.id)).homeId, moved.homeId, 'the new home keeps its own id');
   } finally {
@@ -2858,3 +2863,61 @@ test('a change made again on top of a newer document lets an error that is not a
     await assert.rejects(changing, (err) => err instanceof TypeError && err.message === 'a mistake in the change');
   } finally { for (const v of s.all) v.lock(); }
 });
+
+// The owner moves the home node to another node, which takes the move; the old home misses it. A manager's change on
+// the old home is taken there, and while it is copied, a sync brings the move (a later home move wins). The manager's
+// device keeps the move, its key and its home node, and makes the change once more on top of it.
+for (const [what, make, made] of [
+  ['a removal', (s) => s.manager.removeMember(s.onManager, s.leaving.session.acct), (doc, s) => !memberOf(doc, s.leaving.session.acct)],
+  ['a role change', (s) => s.manager.changeRole(s.onManager, s.helper.session.acct, 'viewer'), (doc, s) => memberOf(doc, s.helper.session.acct)?.role === 'viewer'],
+]) {
+  test(`${what} the old home took while the owner moved the home node is made again on top of the move`, async () => {
+    await withSecondNode(async (url2) => {
+      const owner = await account('Ivo');
+      const all = [owner];
+      try {
+        await owner.addNode(url);
+        await owner.addNode(url2);
+        const profile = await owner.createProfile({ kind: 'person', name: 'Ivo' });
+        await sync(owner);
+        all.push(await invite(owner, profile, 'Jem', 'manager'), await invite(owner, profile, 'Kit'), await invite(owner, profile, 'Lux'));
+        const [, manager, helper, leaving] = all;
+        for (const v of all) quiet(v);
+        for (const v of all) await v.syncAll();
+        const s = { manager, helper, leaving, onManager: manager.space(profile.id) };
+        reach(owner, [url2]);
+        await owner.addNode(url2, { home: true });
+        const move = profile.membership;
+        assert.equal(homeOf(move), url2);
+        assert.equal((await docAt(manager, url, profile.id)).version, move.version - 1, 'the old home missed the move');
+        const { gate, release } = gated();
+        let begun;
+        const copying = new Promise((resolve) => { begun = resolve; });
+        const real = manager.client.bind(manager);
+        manager.client = (u) => { // the first copy to the node that is home now waits
+          const c = real(u);
+          return { request: async (m, path, o) => {
+            if (begun && u === url2 && m === 'PUT' && path.endsWith('?copy=1')) { const started = begun; begun = null; started(); await gate; }
+            return c.request(m, path, o);
+          }, info: () => c.info() };
+        };
+        const changing = make(s);
+        await copying;
+        assert.equal((await docAt(manager, url, profile.id)).version, move.version, 'the old home took the change');
+        await manager.syncMembership(s.onManager, url2);
+        assert.equal(s.onManager.membership.sig, move.sig, 'the sync brought the move');
+        release();
+        await changing;
+        manager.client = real;
+        const doc = s.onManager.membership;
+        assert.ok(made(doc, s), 'the change is in the document the device uses');
+        assert.equal(doc.version, move.version + 1);
+        assert.equal((await docAt(manager, url2, profile.id)).sig, doc.sig, 'taken by the home node');
+        assert.equal(homeOf(doc), url2);
+        assert.equal(manager.keyring.spaces[profile.id].home, url2, 'the pin keeps the home node');
+        assert.equal(await epochKeyCheck(profile.id, move.epoch, s.onManager.rawKeys[move.epoch]), move.keyCheck, 'the move\u2019s key, for its epoch');
+        assert.equal(await epochKeyCheck(profile.id, doc.epoch, s.onManager.rawKeys[doc.epoch]), doc.keyCheck, 'and the key to write with');
+      } finally { for (const v of all) v.lock(); }
+    });
+  });
+}

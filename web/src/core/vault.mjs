@@ -868,20 +868,30 @@ export class Vault {
       if (this.stillOn(space, base, signed)) {
         space.membership = signed;
         await this.db.setMeta(`membership:${space.id}`, signed);
-      }
-      if (taken) pin(this.keyring.spaces[space.id], signed);
-      await this.persistKeyring();
+        if (taken) pin(this.keyring.spaces[space.id], signed);
+        await this.persistKeyring();
+      } else if (this.overtaken(space, signed)) throw new MembershipError('conflict');
       return signed;
     };
     return retry ? this.onLatest(space, attempt) : attempt(space.membership);
   }
 
   /**
-   * True when `signed`, a change on top of `base`, is to be used now: this device still holds `base` (or `signed`
-   * itself). The home node took it, and while it was copied to the other nodes (each may take its time) a sync can
-   * have loaded a newer document built on it, such as a removal with a new key; that one stays.
+   * True when `signed`, a change on top of `base`, is to be used now: the profile is still on this device, which
+   * still holds `base` (or `signed` itself). The home node took it, and while it was copied to the other nodes (each
+   * may take its time) a sync can have loaded another document, which stays (see overtaken), or the profile can have
+   * left this device (lostAccess, which keeps the document that ended its access).
    */
-  stillOn(space, base, signed) { return space.membership === base || space.membership.sig === signed.sig; }
+  stillOn(space, base, signed) {
+    return this.spaces.get(space.id) === space && (space.membership === base || space.membership.sig === signed.sig);
+  }
+
+  /**
+   * True when the document a sync loaded instead of `signed` (stillOn) cannot have been built on it, so the change is
+   * not in it: one of its version or older is another side of a split (an owner's home move another node took, which
+   * reached this device while the change was copied). A newer one the home node took after `signed` was built on it.
+   */
+  overtaken(space, signed) { return this.spaces.get(space.id) === space && space.membership.version <= signed.version; }
 
   /**
    * `attempt(base)` makes a membership change on top of `base`, the document as it is when it starts, taken once:
@@ -1065,19 +1075,33 @@ export class Vault {
     }, base);
     const taken = await this.publishOrThrow(space, signed, { base, ...(home && { home }) });
     if (!taken && space.membership !== base) throw new MembershipError('conflict'); // no node compared them: changed here meanwhile
+    if (this.spaces.get(space.id) !== space) return; // access ended meanwhile (stillOn)
     // Added to the keys held now, not put in their place: a keyring merge may have brought others meanwhile, and put
     // its keyring in place of the one `entry` is in.
-    const kept = this.keyring.spaces[space.id];
-    const held = writeWith(addKeys(kept, { keys, otherKeys: others }), signed.epoch, keys[signed.epoch]);
-    kept.keys = held.keys;
-    setOtherKeys(kept, held.otherKeys);
-    space.setKeys(held.keys, held.otherKeys);
     if (this.stillOn(space, base, signed)) {
+      const kept = this.keyring.spaces[space.id];
+      const held = writeWith(addKeys(kept, { keys, otherKeys: others }), signed.epoch, keys[signed.epoch]);
+      kept.keys = held.keys;
+      setOtherKeys(kept, held.otherKeys);
+      space.setKeys(held.keys, held.otherKeys);
       space.membership = signed;
       await this.db.setMeta(`membership:${space.id}`, signed);
-      keepUndone(kept, signed);
+      const now = this.keyring.spaces[space.id]; // after the wait: a merge may have put its own entry in place, with these keys
+      keepUndone(now, signed);
+      if (taken) pin(now, signed);
+    } else {
+      // Another document was loaded meanwhile: its keyCheck names the key to write with, and the new key opens records.
+      let entry, chosen;
+      do {
+        entry = this.keyring.spaces[space.id];
+        const added = addKeys(entry, { keys, otherKeys: others });
+        entry.keys = added.keys;
+        setOtherKeys(entry, added.otherKeys);
+        chosen = await takeKeys(entry, null, space.membership);
+      } while (entry !== this.keyring.spaces[space.id]);
+      space.setKeys(chosen.keys, chosen.otherKeys);
+      if (this.overtaken(space, signed)) { await this.persistKeyring(); throw new MembershipError('conflict'); }
     }
-    if (taken) pin(kept, signed);
     this.noteKemSwaps(space, base, kems);
     await this.persistKeyring();
   }
