@@ -24,7 +24,11 @@ The keyring holds the private keys (PKCS#8), the profile keys by epoch, node add
 pending acceptances and preferences. Concurrent keyring edits from two devices are merged as a union. A
 profile key is never replaced: where the two hold different keys for one epoch, the merging device's stays
 in use and the other is kept in the entry's `otherKeys: { epoch: [key] }`, used only to open records sealed
-with it.
+with it. Requests and invites decided on one device (approved, declined, cancelled, or dropped because another
+device decided first) are listed in `decided: { id: until }`, which a merge applies to both sides, so neither
+comes back; an invite's entry lasts until the invite expires, a request's for a year, at most 1,000 entries.
+A request records the membership version it came in on (`v`); approving it is refused when the document lists
+the person as added, or removed, after that version.
 
 Keyring `v: 2` adds `kems: [{ seed, pub, sig, at }]`: ML-KEM-1024 key pairs, each kept as its 64-byte
 seed `d ‖ z` (the key pair is ML-KEM.KeyGen_internal(d, z)), with the public key, its `kemSig` and the
@@ -99,8 +103,8 @@ sync loaded meanwhile. A profile without nodes changes at once, unless the devic
 The home node's 409 means it holds another document (another change won, or the device missed one): the device
 loads the home node's document, and makes the change once more on top of it if it still fits there; so does a
 device whose document changed meanwhile on a profile without nodes. A key replacement on its own and catch-up
-grants are not made again (the next sync works out what is still due), and an approval is not made again on a
-document that already lists the person or has removed them since.
+grants are not made again (the next sync works out what is still due), and an approval is refused, on any try,
+once the document lists the person as added or removed after the request came in (see the keyring above).
 A 422 is a rule the document breaks. Devices write `home`, and `homeId`
 from the home node's `/v1/info`, down in the first change they make, and set `homeMoved` to the version that moves
 the home node. A node that answers 401 "Unknown account" (it lost its data, or went back to a backup) is given the

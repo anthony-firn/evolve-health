@@ -147,6 +147,23 @@ export async function changePassphrase(session, passphrase) {
 }
 
 /**
+ * Requests and invites this account decided (approved, declined, cancelled, or dropped because another device had
+ * decided first), as `decided: { id: until }`, so that a merge with a keyring still holding one does not bring it
+ * back. Request ids (11 characters) and invite ids (16) never collide. An entry goes once it no longer matters: an
+ * invite's at its expiry (replies to it are refused after that), a request's DECIDED_DAYS after the decision
+ * (another device that holds it drops it at its next keyring merge; on one away for longer it shows again, and an
+ * approval of it is still checked against the profile's document). At most DECIDED_MAX, the latest kept: under
+ * 40 KB of a keyring. Keyrings from before it have none, and merge as before.
+ */
+export const DECIDED_DAYS = 365;
+const DECIDED_MAX = 1000;
+export function keepDecided(...lists) {
+  const out = {}, now = Date.now();
+  for (const list of lists) for (const [id, until] of Object.entries(list || {})) if (Number.isSafeInteger(until) && until > (out[id] || 0)) out[id] = until;
+  return Object.fromEntries(Object.entries(out).filter(([, until]) => until > now).sort((x, y) => y[1] - x[1]).slice(0, DECIDED_MAX));
+}
+
+/**
  * Union of two keyrings, used when two devices changed the account at the same time. `a` is this device's: a
  * profile key is never replaced, so where the two hold different keys for one epoch (two devices that each made
  * one), `a`'s stays the one used (it matches the membership document this device checked) and the other is kept
@@ -176,9 +193,11 @@ export function mergeKeyrings(a, b) {
     for (const k of ['version', 'epoch']) if (entry[k] > (mine[k] || 0)) mine[k] = entry[k]; // membership pins only move forward
     if (entry.removed && !mine.removed && (entry.removedAt || 0) > (mine.addedAt || 0)) mine.removed = entry.removed;
   }
-  out.invites = { ...other.invites, ...out.invites };
+  const decided = keepDecided(a.decided, b.decided);
+  if (Object.keys(decided).length) out.decided = decided; else delete out.decided;
+  out.invites = Object.fromEntries(Object.entries({ ...other.invites, ...out.invites }).filter(([id]) => !decided[id]));
   const pending = new Map([...(other.pending || []), ...(out.pending || [])].map((p) => [p.space, p]));
-  out.requests = [...new Map([...(other.requests || []), ...(out.requests || [])].map((r) => [r.id, r])).values()];
+  out.requests = [...new Map([...(other.requests || []), ...(out.requests || [])].map((r) => [r.id, r])).values()].filter((r) => !decided[r.id]);
   out.pending = [...pending.values()].filter((p) => !out.spaces[p.space]);
   out.nodes = [...new Set([...(out.nodes || []), ...(other.nodes || [])])];
   const kems = new Map([...(other.kems || []), ...(out.kems || [])].map((k) => [k.pub, k]));

@@ -2673,23 +2673,30 @@ test('a keyring merge that puts its own entry in place while a device takes a ne
   } finally { for (const v of s.all) v.lock(); }
 });
 
+/** A request to join the profile of ownerTwoDevices `s`, on both of the owner's devices. */
+async function requestOnBoth(s, name) {
+  const { code } = await s.phone.createInvite(s.profile, { role: 'contributor', label: 'Newcomer' });
+  const newcomer = s.all.find((v) => v.keyring?.name === name) || await account(name);
+  if (!s.all.includes(newcomer)) s.all.push(newcomer);
+  await newcomer.acceptInvite(code);
+  await s.phone.syncAll(); await s.phone.syncAll(); // takes the reply, then saves its keyring on the node
+  await s.laptop.mergeRemoteKeyring(s.laptop.client(url)); // as when the laptop next saves its keyring
+  const req = s.laptop.requests().find((r) => r.acct === newcomer.session.acct && r.invite !== s.lastInvite);
+  assert.ok(req && s.phone.requests().some((r) => r.id === req.id), 'both devices have the request');
+  s.lastInvite = req.invite;
+  return { newcomer, req };
+}
+
+const approve = async (s, req) => { await s.phone.approveRequest(req.id); };
+const approveAndRemove = async (s, req) => { await approve(s, req); await s.phone.removeMember(s.profile, req.acct); };
+
 // An approval refused because another device changed the document first is not made again on top of a decision that
-// device made about the same person.
-for (const [what, decide] of Object.entries({
-  'approved them': async (s, req) => { await s.phone.approveRequest(req.id); },
-  'approved, then removed them': async (s, req) => { await s.phone.approveRequest(req.id); await s.phone.removeMember(s.profile, req.acct); },
-})) {
-  test(`an approval made while another device ${what} changes nothing`, async () => {
+// device made about the same person, and the request is gone: approving it again cannot undo that decision either.
+for (const [what, done, decide] of [['approved them', 'approved', approve], ['approved, then removed them', 'approved and removed', approveAndRemove]]) {
+  test(`an approval made while another device ${what} changes nothing, and the request is gone`, async () => {
     const s = await ownerTwoDevices('Sol');
     try {
-      const { code } = await s.phone.createInvite(s.profile, { role: 'contributor', label: 'Newcomer' });
-      const newcomer = await account('Tam');
-      s.all.push(newcomer);
-      await newcomer.acceptInvite(code);
-      await s.phone.syncAll(); await s.phone.syncAll(); // takes the reply, then saves its keyring on the node
-      await s.laptop.mergeRemoteKeyring(s.laptop.client(url)); // as when the laptop next saves its keyring
-      const req = s.laptop.requests().find((r) => r.acct === newcomer.session.acct);
-      assert.ok(req && s.phone.requests().some((r) => r.id === req.id), 'both devices have the request');
+      const { req } = await requestOnBoth(s, 'Tam');
       const { gate, release } = gated();
       const begun = holdNext(crypto.subtle, 'encrypt', gate); // in the laptop's change, after it copied the document
       const approving = s.laptop.approveRequest(req.id);
@@ -2698,12 +2705,75 @@ for (const [what, decide] of Object.entries({
       await sync(s.laptop);
       const decided = s.profile.membership;
       release();
-      await assert.rejects(approving, (err) => err instanceof MembershipError && err.reason === 'conflict');
+      await assert.rejects(approving, (err) => err instanceof MembershipError && err.reason === 'decided'
+        && err.message === 'This request was already decided on another device, so nothing changed here.');
+      assert.equal(s.laptop.requests().length, 0, 'no longer waiting for approval');
+      await assert.rejects(s.laptop.approveRequest(req.id), /That request is no longer valid/, 'a second click');
       assert.equal((await docAt(s.laptop, url, s.profile.id)).sig, decided.sig, 'the other device\u2019s decision stays');
       assert.equal(s.onLaptop.membership.sig, decided.sig);
     } finally { for (const v of s.all) v.lock(); }
   });
+
+  // The device has the other's decision in the profile's document, but not yet the keyring that says it was decided.
+  test(`approving a request another device already ${done} changes nothing`, async () => {
+    const s = await ownerTwoDevices('Uma');
+    try {
+      const { req } = await requestOnBoth(s, 'Val');
+      await decide(s, req);
+      await sync(s.laptop);
+      const decided = s.profile.membership;
+      assert.equal(s.onLaptop.membership.sig, decided.sig);
+      assert.ok(s.laptop.requests().some((r) => r.id === req.id), 'still listed here');
+      await assert.rejects(s.laptop.approveRequest(req.id), (err) => err instanceof MembershipError && err.reason === 'decided');
+      assert.equal(s.laptop.requests().length, 0);
+      assert.equal((await docAt(s.laptop, url, s.profile.id)).sig, decided.sig, 'the other device\u2019s decision stays');
+    } finally { for (const v of s.all) v.lock(); }
+  });
 }
+
+test('a request or invite decided on one device does not come back from a keyring that still holds it', async () => {
+  const s = await ownerTwoDevices('Wim');
+  try {
+    const { req: approved } = await requestOnBoth(s, 'Xia');
+    const { req: declined } = await requestOnBoth(s, 'Yul');
+    const { invite: cancelled } = await s.phone.createInvite(s.profile, { role: 'viewer', label: 'Cancelled' });
+    await s.phone.syncAll();
+    await s.laptop.mergeRemoteKeyring(s.laptop.client(url));
+    // As the laptop holds it, everything still open, and as an app from before decided requests were kept writes it.
+    const { decided: _, ...before } = structuredClone(s.laptop.keyring);
+    assert.ok(before.invites[approved.invite] && before.invites[cancelled.id]);
+    await s.phone.approveRequest(approved.id);
+    await s.phone.declineRequest(declined.id);
+    await s.phone.cancelInvite(cancelled.id);
+    const open = (k) => [...(k.requests || []).map((r) => r.id), ...Object.keys(k.invites || {})];
+    const gone = [approved.id, declined.id, approved.invite, cancelled.id];
+    for (const [merged, how] of [[mergeKeyrings(s.phone.keyring, before), 'into the deciding device'], [mergeKeyrings(before, s.phone.keyring), 'into the other device']]) {
+      assert.deepEqual(open(merged).filter((id) => gone.includes(id)), [], how);
+      assert.ok(open(merged).includes(declined.invite), `${how}: the invite of a declined request stays open`);
+    }
+    await s.phone.syncAll();
+    await s.laptop.mergeRemoteKeyring(s.laptop.client(url));
+    assert.deepEqual(s.laptop.requests(), []);
+    assert.deepEqual(open(s.laptop.keyring).filter((id) => gone.includes(id)), []);
+    assert.equal(mergeKeyrings(before, structuredClone(before)).decided, undefined, 'keyrings without decisions merge as before');
+  } finally { for (const v of s.all) v.lock(); }
+});
+
+test('someone removed can ask again: a new request after the removal is approved, on the other device too', async () => {
+  const s = await ownerTwoDevices('Zed');
+  try {
+    const { newcomer, req } = await requestOnBoth(s, 'Ama');
+    await approveAndRemove(s, req);
+    await sync(s.phone);
+    await newcomer.syncAll();
+    const { req: again } = await requestOnBoth(s, 'Ama');
+    assert.notEqual(again.id, req.id);
+    await sync(s.laptop);
+    await s.laptop.approveRequest(again.id);
+    assert.equal(memberOf(s.onLaptop.membership, newcomer.session.acct)?.role, 'contributor');
+    assert.equal((await docAt(s.laptop, url, s.profile.id)).sig, s.onLaptop.membership.sig);
+  } finally { for (const v of s.all) v.lock(); }
+});
 
 // A change made again on top of a newer document is checked against that document: a manager demoted meanwhile is
 // refused, and a manager removed meanwhile has lost the profile, so nothing is made again.

@@ -1,7 +1,7 @@
 // The app's model: accounts on this device, the unlocked session, its profiles and their sync.
 import { b64url, fromB64url, utf8, fromUtf8, randomBytes, randomId, canonicalJSON, equalBytes } from '../lib/bytes.mjs';
 import { hmac, boxFor, unbox, sha256, safetyCode, accountIdFor, DecryptError } from '../lib/crypto.mjs';
-import { createAccount, unlock, saveKeyring, openHeader, mergeKeyrings, adoptKeyring, migrateKeyring, nodeAuthToken, nodeAuthHash, changePassphrase } from './account.mjs';
+import { createAccount, unlock, saveKeyring, openHeader, mergeKeyrings, adoptKeyring, migrateKeyring, nodeAuthToken, nodeAuthHash, changePassphrase, keepDecided, DECIDED_DAYS } from './account.mjs';
 import { MemoryDB } from './db.mjs';
 import { Space, Clock } from './space.mjs';
 import {
@@ -20,6 +20,7 @@ const KEM_SWAP_MS = 24 * 60 * 60 * 1000;
 export class MembershipError extends Error {
   constructor(reason, detail) {
     super(reason === 'conflict' ? 'Someone changed who has access at the same moment, so nothing changed here: try again after the next sync.'
+      : reason === 'decided' ? 'This request was already decided on another device, so nothing changed here.'
       : reason === 'refused' ? `The profile’s home sync node refused the change, so nothing changed (${detail}).`
         : 'No answer from the profile’s home sync node, so nothing changed here. Changes to who has access wait until it answers; records still sync. If the change reached it, it shows after the next sync.');
     this.reason = reason;
@@ -1126,7 +1127,10 @@ export class Vault {
     const nodes = space.membership.nodes || [];
     if (!nodes.length) throw new Error('Add a sync node first: invites travel through a node you both can reach');
     if (!this.session.kemPub) throw new Error('This device has no ML-KEM key yet, which invites need. Lock Evolve Health and unlock it again to make one.');
-    const invite = { id: randomId(12), space: space.id, secret: b64url(randomBytes(16)), role, label, createdAt: Date.now(), expiresAt: Date.now() + INVITE_DAYS * 86400000 };
+    const invite = {
+      id: randomId(12), space: space.id, secret: b64url(randomBytes(16)), role, label, createdAt: Date.now(), expiresAt: Date.now() + INVITE_DAYS * 86400000,
+      mv: space.membership.version, // what a request it brings is decided against (approveRequest)
+    };
     this.keyring.invites[invite.id] = invite;
     await this.persistKeyring();
     // The invited person seals their reply to this account's X25519 and ML-KEM keys; the ML-KEM key is too large
@@ -1140,7 +1144,20 @@ export class Vault {
     return { invite, code: b64url(utf8(JSON.stringify(payload))) };
   }
 
-  async cancelInvite(id) { delete this.keyring.invites[id]; await this.persistKeyring(); }
+  async cancelInvite(id) { this.forgetDecided([], [id]); await this.persistKeyring(); }
+
+  /** Requests and invites decided here: gone from this keyring, and from any merged with it later (keepDecided). */
+  forgetDecided(requestIds, inviteIds) {
+    const k = this.keyring, now = Date.now();
+    const gone = Object.fromEntries([
+      ...requestIds.map((id) => [id, now + DECIDED_DAYS * 86400000]),
+      ...inviteIds.map((id) => [id, k.invites[id]?.expiresAt ?? now + INVITE_DAYS * 86400000]),
+    ]);
+    for (const id of inviteIds) delete k.invites[id];
+    k.requests = (k.requests || []).filter((r) => !requestIds.includes(r.id));
+    const decided = keepDecided(k.decided, gone);
+    if (Object.keys(decided).length) k.decided = decided; else delete k.decided;
+  }
 
   static parseInvite(code) {
     const p = JSON.parse(fromUtf8(fromB64url(code)));
@@ -1211,8 +1228,10 @@ export class Vault {
             // A reply from an app without ML-KEM keys carries none. One whose key fails the check, or its signature, is
             // kept as a reply without a key: they join with no grant and are caught up once their app publishes a usable one.
             const kem = await validKem(body.acct, body.signPub, body.kemPub, body.kemSig) ? { kemPub: body.kemPub, kemSig: body.kemSig } : {};
-            this.keyring.requests = [...(this.keyring.requests || []).filter((r) => r.acct !== body.acct || r.space !== body.space), {
+            this.forgetDecided((this.keyring.requests || []).filter((r) => r.acct === body.acct && r.space === body.space).map((r) => r.id), []); // an earlier reply of theirs
+            this.keyring.requests = [...this.keyring.requests, {
               id: randomId(8), invite: invite.id, space: invite.space, role: invite.role, label: invite.label,
+              v: Math.max(invite.mv || 0, this.spaces.get(invite.space)?.membership.version || 0), // the document it came in on
               acct: body.acct, signPub: body.signPub, boxPub: body.boxPub, ...kem, name: body.name, at: msg.at,
               code: await safetyCode({ acct: this.session.acct, signPub: this.session.signPub, boxPub: this.session.boxPub }, body),
             }];
@@ -1228,7 +1247,7 @@ export class Vault {
   requests() { return (this.keyring?.requests || []).filter((r) => this.spaces.has(r.space)); }
 
   async declineRequest(id) {
-    this.keyring.requests = (this.keyring.requests || []).filter((r) => r.id !== id);
+    this.forgetDecided([id], []); // the invite stays open: the person it was for may still use it
     await this.persistKeyring();
   }
 
@@ -1238,14 +1257,18 @@ export class Vault {
     if (!space) throw new Error('That request is no longer valid');
     needKey(space);
     const from = space.membership.version; // the document the person approves on
+    const since = req.v ?? from; // the document the request came in on (a request from before it was kept: as above)
     const member = { acct: req.acct, role: req.role, signPub: req.signPub, boxPub: req.boxPub, since: Date.now() };
     // A request from an app without ML-KEM keys: their key may be on a node by now. Without one they join with
     // no grant, and get it once they publish a key (catchUpGrants); until then the profile stays pending for them.
     const kem = kemPubOk(req.kemPub) ? { kemPub: req.kemPub, kemSig: req.kemSig } : await this.lookupKem(member, space.membership.nodes || []);
     if (kem) Object.assign(member, kem);
     await this.updateMembership(space, async (doc) => { // all from `doc`, the document it changes (see onLatest)
-      // Since then another device approved them, or approved and removed them: that decision stays.
-      if (doc.version > from && (memberOf(doc, req.acct) || doc.former?.some((m) => m.acct === req.acct && m.removedIn > from))) throw new MembershipError('conflict');
+      // Since the request came in, another device approved them, or approved and removed them: that decision stays.
+      // (Added by an app that does not say when: since this approval started.)
+      const m = memberOf(doc, req.acct);
+      const added = m && (m.addedIn !== undefined ? m.addedIn > since : doc.version > from);
+      if (added || doc.former?.some((f) => f.acct === req.acct && f.removedIn > since)) throw new MembershipError('decided');
       needKey(space, doc);
       const before = doc.former?.find((m) => m.acct === req.acct);
       if (member.role === 'viewer') member.writeUntil = before ? before.writeUntil ?? before.removed : 0;
@@ -1259,9 +1282,12 @@ export class Vault {
       else delete doc.grants[member.acct];
       doc.meta = await sealMeta(doc, space.rawKeys, { names: { ...names, [member.acct]: req.name || req.label || 'Caregiver' } });
       return doc;
+    }).catch(async (err) => {
+      // Decided on another device: off the list here too.
+      if (err instanceof MembershipError && err.reason === 'decided') { this.forgetDecided([req.id], [req.invite]); await this.persistKeyring(); }
+      throw err;
     });
-    delete this.keyring.invites[req.invite];
-    this.keyring.requests = this.keyring.requests.filter((r) => r.id !== id);
+    this.forgetDecided([req.id], [req.invite]);
     await this.persistKeyring();
   }
 
