@@ -300,6 +300,8 @@ def main():
                 hashes = rosa.evaluate("() => window.__hashes")
                 leave()
                 rosa.wait_for_function("(n) => window.__hashes > n", arg=hashes)  # the app has seen the page change
+                if held == '__wakes':
+                    rosa.wait_for_function(mic_off_since, arg=mics)  # off at once, before the wake lock settles
                 rosa.evaluate(let_through, held)
                 rosa.wait_for_function(mic_off_since, arg=mics)
                 expect(rosa.locator('text=Mark a moment')).to_have_count(0)

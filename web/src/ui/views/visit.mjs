@@ -108,6 +108,7 @@ export async function recorder(app, space, rid) {
       return drawSetup();
     }
     if (gone()) return rec.cancel();
+    ongoing = () => { left = true; rec.cancel(); }; // the microphone is open: leaving stops it at once
     try { wake = await navigator.wakeLock?.request('screen'); } catch { /* optional */ }
     if (gone()) { wake?.release?.().catch?.(() => {}); return rec.cancel(); }
     appState.recording = true;
