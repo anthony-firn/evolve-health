@@ -1103,7 +1103,9 @@ test('a member’s other ML-KEM key replaces the one in their entry, and a devic
   await sync(helper);
   assert.equal(helper.session.kemKeys.length, 2, 'it merged the keyring from the node to open its grant');
   assert.equal(helper.space(profile.id).list('note')[0]?.data.title, 'under the new key');
+  const saved = helper.keyring.spaces[profile.id].keys[2];
   owner.lock(); helper.lock(); tablet.lock();
+  assert.ok(saved, 'and the new profile key is in the keyring it took, which it saves');
 });
 
 /** Hold back a device's own membership changes during sync (autoUpgrade and catch-up) until `release`. */
@@ -2542,4 +2544,30 @@ test('a key replacement while a keyring merge brings another key keeps that key,
       assert.ok(others?.[1]?.includes(extra), `and the merged one, ${where}`);
     }
   } finally { for (const v of s.all) v.lock(); }
+});
+
+test('a keyring merge going on while a key replacement finishes keeps the new key', async () => {
+  const phone = await account('Hal');
+  try {
+    await phone.addNode(url);
+    const profile = await phone.createProfile({ kind: 'person', name: 'Hal' });
+    await phone.rotateKeys(profile); // a keyCheck for the epoch: taking keys checks it, and waits for that
+    await sync(phone);
+    quiet(phone);
+    const { gate, release } = gated();
+    const real = phone.client(url);
+    let node;
+    const begun = new Promise((ready) => { // held at the merge's first hash after it fetched the keyring: the keyCheck
+      node = { request: async (...args) => { const answer = await real.request(...args); ready(holdNext(crypto.subtle, 'digest', gate)); return answer; } };
+    });
+    const merging = phone.mergeRemoteKeyring(node);
+    await begun;
+    await phone.rotateKeys(profile);
+    release();
+    await merging;
+    assert.equal(profile.epoch, 3);
+    assert.ok(profile.rawKeys[3] && phone.keyring.spaces[profile.id].keys[3], 'the new key stays, in use and in the keyring');
+    await profile.put('note', { title: 'epoch 3' });
+    assert.equal((await phone.db.getOps(profile.id)).at(-1).epoch, 3);
+  } finally { phone.lock(); }
 });

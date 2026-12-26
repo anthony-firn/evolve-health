@@ -62,12 +62,16 @@ function writeWith({ keys, otherKeys: others }, e, write) {
   return { keys, otherKeys: others };
 }
 const setOtherKeys = (entry, otherKeys) => { if (Object.keys(otherKeys).length) entry.otherKeys = otherKeys; else delete entry.otherKeys; };
-/** chooseKeys, kept in the keyring entry. */
+/** chooseKeys, kept in the keyring entry; chosen again when the entry's keys changed while choosing (a key replacement). */
 async function takeKeys(entry, granted, doc) {
-  const chosen = await chooseKeys(entry, granted, doc);
-  entry.keys = chosen.keys;
-  setOtherKeys(entry, chosen.otherKeys);
-  return chosen;
+  for (;;) {
+    const { keys, otherKeys } = entry;
+    const chosen = await chooseKeys(entry, granted, doc);
+    if (entry.keys !== keys || entry.otherKeys !== otherKeys) continue;
+    entry.keys = chosen.keys;
+    setOtherKeys(entry, chosen.otherKeys);
+    return chosen;
+  }
 }
 /**
  * A removal this device's side of a split made (version `removedIn`) that `doc` does not have (see
@@ -800,8 +804,9 @@ export class Vault {
   async applyMembership(space, doc) {
     const me = memberOf(doc, this.session.acct);
     if (!me) return this.lostAccess(space, doc);
-    const entry = this.keyring.spaces[space.id];
-    const { keys, otherKeys } = await takeKeys(entry, await this.openMyGrant(doc), doc);
+    const granted = await this.openMyGrant(doc);
+    const entry = this.keyring.spaces[space.id]; // after: opening the grant may take a merged keyring
+    const { keys, otherKeys } = await takeKeys(entry, granted, doc);
     space.setKeys(keys, otherKeys);
     const back = (space.membership.former || []).filter((f) => f.removedIn && !memberOf(space.membership, f.acct)).map((f) => ({ acct: f.acct, removedIn: f.removedIn }))
       .filter((u) => undoneIn(u, doc));
