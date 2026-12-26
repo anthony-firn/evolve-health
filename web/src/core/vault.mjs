@@ -210,10 +210,11 @@ export class Vault {
 
   /**
    * New device: fetch the sealed keyring with the Emergency Kit, then unlock it with the passphrase. Every node the
-   * Kit lists is asked at once (one that has not answered within `wait` ms is passed over), and the newest keyring
-   * is opened first, so a node that kept an older one (it was away when membership changed) does not win over one
-   * holding the current pins. A node cannot make a keyring look newer: its version is sealed with it (headerAad).
-   * A keyring the passphrase does not open ends it there; an older one is not tried instead.
+   * Kit lists is asked at once (one that has not answered within `wait` ms is passed over), and only the newest
+   * keyring is opened, so a node that kept an older one (it was away when membership or the passphrase changed) does
+   * not win over one holding the current pins. A node cannot make a keyring look newer: its version is sealed with it
+   * (headerAad). When the newest does not open, no older one is tried: the error names the node that holds it, and an
+   * older keyring opens only once the person leaves that node out.
    */
   async signInWithKit({ acct, secretKey, nodes }, passphrase, { wait = 15000 } = {}) {
     if (!nodes.length) throw new Error('Add the address of a node that holds this account');
@@ -224,26 +225,32 @@ export class Vault {
       const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new NodeError(0, `Could not reach ${nodeLabel(node.url)}`)), wait); });
       const h = await Promise.race([node.request('GET', `/v1/accounts/${acct}/header`, { bearer: token }), late]).finally(() => clearTimeout(timer));
       if (await accountIdFor(fromB64url(h.signPub)) !== acct) throw new Error('Node returned a different account');
-      return h;
+      return { url: node.url, h };
     }));
-    const version = (h) => (Number.isSafeInteger(h.header?.version) ? h.header.version : -1);
+    const version = ({ h }) => (Number.isSafeInteger(h.header?.version) ? h.header.version : -1);
     const found = answers.filter((a) => a.status === 'fulfilled').map((a) => a.value).sort((x, y) => version(y) - version(x)); // ties: Kit order
+    const newest = found.filter((a) => version(a) === version(found[0]));
     let lastError = answers.filter((a) => a.status === 'rejected').pop()?.reason;
-    for (const h of found) {
-      try {
-        const record = { acct, signPub: h.signPub, boxPub: h.boxPub, kdf: h.kdf, header: h.header, secretKey, label: '', createdAt: Date.now() };
-        // The key the node publishes for this account, so a keyring that lost it is noticed (see readyKem).
-        if (await validKem(acct, h.signPub, h.kemPub, h.kemSig)) Object.assign(record, { kemPub: h.kemPub, kemSig: h.kemSig });
-        const session = await this.readyKem(await unlock(record, passphrase));
-        record.label = session.keyring.name || '';
-        await this.db.putAccount(record);
-        await this.start(session);
-        return session;
-      } catch (err) {
-        if (err instanceof DecryptError) throw new Error('That passphrase does not open this account');
-        lastError = err;
+    const refused = []; // the nodes whose newest keyring this passphrase does not open
+    for (const { url, h } of newest) {
+      const record = { acct, signPub: h.signPub, boxPub: h.boxPub, kdf: h.kdf, header: h.header, secretKey, label: '', createdAt: Date.now() };
+      // The key the node publishes for this account, so a keyring that lost it is noticed (see readyKem).
+      if (await validKem(acct, h.signPub, h.kemPub, h.kemSig).catch(() => false)) Object.assign(record, { kemPub: h.kemPub, kemSig: h.kemSig });
+      let session;
+      try { session = await unlock(record, passphrase); } catch (err) {
+        if (err instanceof DecryptError) refused.push(nodeLabel(url)); else lastError = err;
+        continue;
       }
+      await this.readyKem(session);
+      record.label = session.keyring.name || '';
+      await this.db.putAccount(record);
+      await this.start(session);
+      return session;
     }
+    if (refused.length && found.length > newest.length) {
+      throw new Error(`The newest keyring, on ${refused.join(', ')}, does not open with this passphrase. The passphrase may have been changed on another device, or that node may be wrong: to open the older keyring your other nodes hold, leave it out.`);
+    }
+    if (refused.length) throw new Error('That passphrase does not open this account');
     throw lastError || new Error('Could not sign in');
   }
 

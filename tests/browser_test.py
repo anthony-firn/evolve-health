@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from playwright.sync_api import sync_playwright, expect
 
@@ -744,8 +745,13 @@ def main():
             # ---- Rosa on a second device, with the Emergency Kit ----
             c = ctx()
             laptop = page_of(c, 'laptop')
-            laptop.goto(kit_link)
+            gone = f'http://127.0.0.1:{free_port()}'  # a second node on the kit, which she leaves out
+            laptop.goto(kit_link + '+' + quote(gone, safe=''))
             laptop.wait_for_selector('text=Sign in with your Emergency Kit')
+            other = laptop.locator('fieldset:has-text("Other nodes on your kit") input[type=checkbox]')
+            expect(other).to_have_count(1)
+            expect(other).to_be_checked()
+            other.uncheck()
             laptop.fill('input[autocomplete=current-password]', PASS_ROSA)
             laptop.click('button:has-text("Sign in")')
             laptop.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=20000)

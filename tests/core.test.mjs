@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import http from 'node:http';
 import { argon2idInline } from '../web/src/lib/kdf.mjs';
-import { hex, utf8, fromUtf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
+import { hex, utf8, fromUtf8, b64url, fromB64url, randomId, randomBytes } from '../web/src/lib/bytes.mjs';
 import { aesKey, seal, open as openSealed, sign, pad, boxFor, unbox, generateKem } from '../web/src/lib/crypto.mjs';
 import { Vault, MembershipError } from '../web/src/core/vault.mjs';
 import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount, mergeKeyrings, adoptKeyring } from '../web/src/core/account.mjs';
@@ -14,7 +14,7 @@ import { newMembership, signMembership, checkMembership, newEpochKey, memberOf, 
 import { legacyBoxFor, legacyGrant, legacyProfile, makeV1Account } from './legacy-v1.mjs';
 import { Space, Clock } from '../web/src/core/space.mjs';
 import { MemoryDB } from '../web/src/core/db.mjs';
-import { NodeError } from '../web/src/core/sync.mjs';
+import { NodeError, nodeLabel } from '../web/src/core/sync.mjs';
 import { parseTranscript, highlights, transcriptText } from '../web/src/health/transcript.mjs';
 import { fromResources, toBundle } from '../web/src/health/fhir.mjs';
 import { recordTitle, unreadNotice } from '../web/src/health/model.mjs';
@@ -2433,6 +2433,48 @@ test('Emergency Kit sign-in opens the newest keyring the Kit nodes hold: a node 
     assert.equal(doc.grants[helper.session.acct], undefined, 'the helper gets no grant');
   } finally {
     for (const v of vaults) v.lock();
+    for (const n of [A, B]) await n.close();
+  }
+});
+
+test('Emergency Kit sign-in opens no older keyring when the newest does not open: it names the node, and the person may leave it out', async () => {
+  const [A, B] = [await restartableNode(), await restartableNode()];
+  const vaults = [];
+  const fake = http.createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(fake.answer)); });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  try {
+    const phone = await account('Ned'); vaults.push(phone);
+    quiet(phone);
+    await phone.addNode(A.url);
+    await phone.addNode(B.url);
+    await sync(phone);
+    await B.down();
+    await phone.changePassphrase(`${passphraseOf('Ned')} again`);
+    await phone.syncAll(); // only A gets the keyring sealed under the new passphrase
+    const rec = structuredClone(phone.session.record);
+    phone.lock();
+    await B.up();
+    const kit = (nodes) => parseKit(kitLink('https://example.test/app/', rec, nodes));
+
+    const laptop = await Vault.open({ memory: true }); vaults.push(laptop);
+    quiet(laptop);
+    await assert.rejects(laptop.signInWithKit(kit([B.url, A.url]), passphraseOf('Ned')),
+      (err) => err.message.includes(nodeLabel(A.url)) && /changed on another device/.test(err.message) && !err.message.includes(nodeLabel(B.url)));
+    assert.equal(laptop.session, null, 'the older keyring B holds is not opened instead');
+    await laptop.signInWithKit(kit([B.url]), passphraseOf('Ned')); // the person left A out
+    assert.ok(laptop.session.record.header.version < rec.header.version, 'B\u2019s older keyring, by choice');
+    laptop.lock();
+
+    // A node answering with the newest version and a keyring that does not open does not stop it either.
+    fake.answer = { acct: rec.acct, signPub: rec.signPub, boxPub: rec.boxPub, kdf: rec.kdf, header: { version: rec.header.version, c: b64url(randomBytes(200)) } };
+    const tablet = await Vault.open({ memory: true }); vaults.push(tablet);
+    quiet(tablet);
+    await tablet.signInWithKit(kit([`http://127.0.0.1:${fake.address().port}`, B.url, A.url]), `${passphraseOf('Ned')} again`);
+    assert.equal(tablet.session.record.header.version, rec.header.version);
+  } finally {
+    for (const v of vaults) v.lock();
+    fake.closeAllConnections();
+    fake.close();
     for (const n of [A, B]) await n.close();
   }
 });

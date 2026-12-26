@@ -22,7 +22,8 @@ nodeAuth          HKDF-SHA-256(secretKey, info = "evolve-health/v1/node-auth|" +
 
 Signing in with the Emergency Kit, a new device asks every node the Kit lists for `header` (one that does not
 answer within 15 seconds is passed over) and opens the highest version first, which a node cannot raise (it is in
-the associated data); a header the passphrase does not open ends the sign-in, and no older one is tried.
+the associated data). Only headers of that version are tried: when none opens, no older one is, and the device
+names the nodes that sent them, so that the person can leave them out.
 
 The keyring holds the private keys (PKCS#8), the profile keys by epoch, node addresses, open invites,
 pending acceptances and preferences. Concurrent keyring edits from two devices are merged as a union. A

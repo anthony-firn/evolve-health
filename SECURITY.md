@@ -97,7 +97,8 @@ Locking drops it; text copies are released, not zeroed.
   an older membership document can hand them to that device: it then trusts the older membership, for
   example one that still lists a removed helper, and seals new records with a key that helper holds, until
   it syncs with a node that has the newer document. Any node in the Kit can stop that sign-in by sending a
-  keyring that does not open under a higher version; the app then says the passphrase is wrong.
+  keyring that does not open under a higher version: the app then names that node and opens no older keyring
+  until the person leaves it out.
   Keyrings saved before membership pinning pin only each profile's owner until a node confirms its
   document. Viewers listed before write windows existed are limited to the document's last change.
 - Record fields are checked on each device before a record is used. A record that holds an object or a

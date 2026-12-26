@@ -164,19 +164,28 @@ function signInView() {
   const node = h('input', { type: 'url', placeholder: 'https://node.example.org' });
   const pass = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const error = h('p.error', { role: 'alert' });
-  let kitNodes = []; // every node the Kit lists: all are asked (the field shows the first)
+  // The Kit's other nodes (the field shows the first): each is asked too unless the person unticks it.
+  let kitNodes = [];
+  const others = h('div', { hidden: true });
+  const listKitNodes = (urls) => {
+    kitNodes = urls.map((url) => ({ url, box: h('input', { type: 'checkbox', checked: true }) }));
+    others.hidden = !kitNodes.length;
+    others.replaceChildren(...(kitNodes.length ? [h('fieldset.stack', h('legend', 'Other nodes on your kit'),
+      ...kitNodes.map(({ url, box }) => h('label.check', box, ` ${nodeLabel(url)}`)),
+      h('p.hint', 'These are asked too, and the newest keyring opens. Untick a node to leave it out.'))] : []));
+  };
   const fill = (text) => {
     try {
       const k = parseKit(text);
       acct.value = k.acct;
       secret.value = formatSecretKey({ secretKey: k.secretKey });
       node.value = k.nodes[0] || '';
-      kitNodes = k.nodes;
+      listKitNodes(k.nodes.slice(1));
       kit.value = '';
       pass.focus();
     } catch { /* typed manually */ }
   };
-  kit.addEventListener('input', () => fill(kit.value));
+  kit.addEventListener('input', () => { if (kit.value.trim()) fill(kit.value); else listKitNodes([]); });
   let backupFile = null;
   const backupName = h('span.muted', 'No file chosen');
   const backup = h('details.help', h('summary', 'Restore from a backup file instead'),
@@ -191,7 +200,7 @@ function signInView() {
       e.preventDefault();
       error.textContent = '';
       try {
-        const k = { acct: acct.value.trim(), secretKey: b64url(parseSecretKey(secret.value)), nodes: node.value ? [...new Set([node.value.trim(), ...kitNodes])] : [] };
+        const k = { acct: acct.value.trim(), secretKey: b64url(parseSecretKey(secret.value)), nodes: [...new Set([node.value.trim(), ...kitNodes.filter((n) => n.box.checked).map((n) => n.url)].filter(Boolean))] };
         form.querySelector('button[type=submit]').disabled = true;
         if (backupFile) {
           await app.vault.restoreBackup(JSON.parse(await backupFile.text()), k.secretKey, pass.value);
@@ -214,6 +223,7 @@ function signInView() {
   field({ label: 'Account ID' }, acct),
   field({ label: 'Secret Key' }, secret),
   field({ label: 'Sync node', hint: 'The node listed on your kit.' }, node),
+  others,
   field({ label: 'Passphrase' }, pass),
   backup,
   error,
