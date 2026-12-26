@@ -465,7 +465,8 @@ def main():
             rosa.wait_for_selector('.highlight')
             rosa.goto(profile_url + '/new/medication')
             expect(rosa.get_by_label('Notes')).to_have_value('')
-            # a recording that fails to save after a lock and a new unlock does not come back
+            # a recording that fails to save after a lock and a new unlock does not come back; one written while the
+            # vault locks is saved, but says nothing and goes nowhere over the lock screen
             def record_visit():  # an eye doctor visit: Sam's "Primary care" appointment is looked up by its kind later
                 rosa.goto(profile_url + '/record')
                 rosa.select_option('.form-grid select', 'Eye doctor')
@@ -475,6 +476,7 @@ def main():
                 rosa.wait_for_timeout(1200)
             def settled():  # the hash once every step already due has run
                 return rosa.evaluate("() => new Promise((done) => setTimeout(() => done(location.hash), 0))")
+            before = visits()
             record_visit()
             rosa.evaluate("""(id) => import('./src/ui/main.mjs').then((m) => {
                 const space = m.app.vault.space(id);
@@ -485,6 +487,19 @@ def main():
             rosa.evaluate("() => window.__fail()")
             assert settled() == '#/', 'a recording from before the lock came back after a new unlock'
             expect(rosa.locator('button:has-text("Download the recording")')).to_have_count(0)
+            record_visit()
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then((m) => {
+                const space = m.app.vault.space(id), put = space.put;
+                document.getElementById('toast').textContent = '';
+                space.put = async function (...a) { delete this.put; m.lockNow(); const rid = await put.apply(this, a); window.__put = rid; return rid; };
+            })""", pid)
+            rosa.click('button:has-text("Stop and save")')
+            rosa.wait_for_function("() => window.__put")
+            assert settled() == '#/', 'a recording written while the vault locked opened its record over the lock screen'
+            assert 'Recording saved' not in rosa.evaluate("() => document.getElementById('toast').textContent")
+            expect(rosa.locator('input[autocomplete=current-password]')).to_be_visible()
+            unlock_rosa()
+            assert visits() == before + 1
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')
