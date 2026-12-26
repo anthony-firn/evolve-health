@@ -12,7 +12,12 @@ const CONSENT = 'Everyone in the conversation agreed to be recorded.';
 // A recording whose save the person left the page during: its page shows it again, on every draw (two renders can
 // run when the page changes back), until that page is left.
 let unsaved = null;
-addEventListener('hashchange', () => { if (unsaved?.at !== location.hash) unsaved = null; });
+// The recording going on now: leaving its page (Back, a link, Lock) ends it, so the microphone is not left on.
+let ongoing = null;
+addEventListener('hashchange', () => {
+  if (unsaved?.at !== location.hash) unsaved = null;
+  ongoing?.();
+});
 
 /**
  * Save a change to an appointment; a save that fails says why and changes nothing. As an edit does, it first asks
@@ -102,17 +107,22 @@ export async function recorder(app, space, rid) {
       } catch { speech = null; }
     }
     tick = setInterval(() => { timer.textContent = fmtClock(rec.elapsed); }, 250);
+    const end = () => { ongoing = null; clearInterval(tick); speech?.stop(); wake?.release?.().catch?.(() => {}); };
+    ongoing = () => { end(); rec.cancel(); appState.recording = false; };
     const pauseBtn = button('Pause', () => {
       if (rec.state === 'recording') { rec.pause(); speech?.pause(); pauseBtn.lastChild.textContent = 'Resume'; root.classList.add('paused'); }
       else { rec.resume(); speech?.resume(); pauseBtn.lastChild.textContent = 'Pause'; root.classList.remove('paused'); }
     }, { iconName: 'pause' });
     const finish = async (save) => {
-      clearInterval(tick);
-      speech?.stop();
-      wake?.release?.().catch?.(() => {});
+      end();
       if (!save) { appState.recording = false; rec.cancel(); go(`#/p/${space.id}`); return; }
       fill(root, h('div.spinner', h('span.dot'), h('span', 'Encrypting the recording…')));
-      const audio = await rec.stop();
+      let audio;
+      try { audio = await rec.stop(); } catch (err) {
+        appState.recording = false;
+        fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', `The browser could not finish it: ${err.message}`))));
+        return;
+      }
       const name = recordingName(audio.type);
       const here = location.hash;
       const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message))),

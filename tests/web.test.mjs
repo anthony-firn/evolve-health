@@ -6,7 +6,7 @@ import vm from 'node:vm';
 import { inlineType } from '../web/src/ui/dom.mjs';
 import { fmtDate, plural, localDay } from '../web/src/health/model.mjs';
 import { fromResources } from '../web/src/health/fhir.mjs';
-import { recordingName } from '../web/src/ui/recorder.mjs';
+import { recordingName, VisitRecorder } from '../web/src/ui/recorder.mjs';
 import { followUpDate } from '../web/src/health/transcript.mjs';
 import { APP_CSP } from '../node/server.mjs';
 
@@ -123,4 +123,27 @@ test('"today", a follow-up and a recording\'s file name use the day where the pe
   } finally {
     if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
   }
+});
+
+test('stopping a recording that ended on its own, never says it stopped, or fails, keeps what it has and frees the microphone', { timeout: 10000 }, async (t) => {
+  globalThis.cancelAnimationFrame ??= () => {};
+  const make = (recorder) => {
+    const rec = new VisitRecorder();
+    const track = { stopped: false, stop() { this.stopped = true; } };
+    Object.assign(rec, { recorder, stream: { getTracks: () => [track] }, type: 'audio/webm', chunks: [new Blob([new Uint8Array([1, 2, 3])])], state: 'recording', startedAt: performance.now() });
+    return { rec, track };
+  };
+  const ended = make({ state: 'inactive', stop() { throw new Error('The recorder is not recording'); } }); // and no onstop comes
+  assert.deepEqual([...(await ended.rec.stop()).bytes], [1, 2, 3]);
+  assert.ok(ended.track.stopped);
+  assert.equal(ended.rec.state, 'idle');
+  const failing = make({ state: 'recording', stop() { throw new Error('boom'); } });
+  await assert.rejects(failing.rec.stop(), /boom/);
+  assert.ok(failing.track.stopped);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const silent = make({ state: 'recording', stop() {} });
+  const stopped = silent.rec.stop();
+  t.mock.timers.tick(5000);
+  assert.deepEqual([...(await stopped).bytes], [1, 2, 3]);
+  assert.ok(silent.track.stopped);
 });

@@ -239,6 +239,26 @@ def main():
                 rosa.wait_for_timeout(1200)
                 rosa.click('button:has-text("Stop and save")')
                 expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            # leaving the page, or locking, while it records ends the recording: the microphone goes off and
+            # auto-lock works again
+            rosa.evaluate("""() => import('./src/ui/main.mjs').then(({ app }) => {
+                window.__app = app;
+                window.__mics = [];
+                const get = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+                navigator.mediaDevices.getUserMedia = async (c) => { const s = await get(c); window.__mics.push(...s.getTracks()); return s; };
+            })""")
+            mic_off = "() => window.__app.recording === false && window.__mics.length > 0 && window.__mics.every((t) => t.readyState === 'ended')"
+            for leave in [rosa.go_back, lambda: rosa.click('button[aria-label=Lock]')]:
+                rosa.goto(profile_url + '/record')
+                rosa.check('.consent input[type=checkbox]')
+                rosa.click('button:has-text("Start recording")')
+                rosa.wait_for_selector('text=Mark a moment')
+                assert rosa.evaluate("() => window.__app.recording && window.__mics.some((t) => t.readyState === 'live')")
+                leave()
+                rosa.wait_for_function(mic_off)
+            rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
+            rosa.click('button:has-text("Unlock")')
+            rosa.wait_for_selector('.profile-card:has-text("Rosa Rivera")', timeout=60000)
             before = visits()
             # a lock while it asks saves nothing
             record_therapy()

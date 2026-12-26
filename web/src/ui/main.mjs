@@ -144,6 +144,7 @@ function renderChrome() {
 
 export function lockNow(reason) {
   closeDialogs(); // a question about a record must not stay over the lock screen
+  app.recording = false; // a recording on its page ends as the page is left (visit.mjs)
   app.vault.lock();
   if (app.sample) { location.href = app.appUrl; return; }
   if (reason) toast(reason);
@@ -184,7 +185,7 @@ async function boot() {
     return;
   }
   captureLinks();
-  addEventListener('hashchange', () => { closeDialogs(); captureLinks(); app.hold = false; render(); });
+  addEventListener('hashchange', () => { closeDialogs(); captureLinks(); app.hold = false; app.recording = false; render(); });
   app.vault = await Vault.open();
   bindVault();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {

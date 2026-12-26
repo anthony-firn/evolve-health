@@ -13,6 +13,8 @@ const TYPES = ['audio/webm;codecs=opus', 'audio/mp4;codecs=mp4a.40.2', 'audio/mp
 /** The file name of a recording of `type` made at `when`, named for the day where the person is. */
 export const recordingName = (type, when = new Date()) => `appointment-${localDay(when)}.${type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm'}`;
 
+const STOP_WAIT = 5000; // ms
+
 export const canRecord = () => typeof MediaRecorder !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
 
 export class VisitRecorder {
@@ -65,10 +67,15 @@ export class VisitRecorder {
 
   async stop() {
     const duration = this.elapsed;
-    const done = new Promise((resolve) => { this.recorder.onstop = resolve; });
-    this.recorder.stop();
-    await done;
-    this.release();
+    try {
+      // A recorder that ended on its own (a Bluetooth microphone gone) is already inactive and says nothing more;
+      // one that never says it stopped is waited for only so long. What it recorded so far is kept either way.
+      if (this.recorder.state !== 'inactive') {
+        const done = new Promise((resolve) => { this.recorder.onstop = resolve; });
+        this.recorder.stop();
+        await Promise.race([done, new Promise((resolve) => setTimeout(resolve, STOP_WAIT))]);
+      }
+    } finally { this.release(); }
     const blob = new Blob(this.chunks, { type: this.type });
     this.chunks = [];
     return { bytes: new Uint8Array(await blob.arrayBuffer()), type: this.type, duration, markers: this.markers };
