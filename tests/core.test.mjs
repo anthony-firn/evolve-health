@@ -2527,6 +2527,39 @@ test('Emergency Kit sign-in stops reading a node\u2019s answer once it is larger
   }
 });
 
+test('a keyring that lost its ML-KEM key is recovered at Kit sign-in past a node that never answers', { timeout: 10000 }, async () => {
+  const hung = http.createServer(() => {});
+  await new Promise((r) => hung.listen(0, '127.0.0.1', r));
+  const hungUrl = `http://127.0.0.1:${hung.address().port}`;
+  try {
+    await withSecondNode(async (url2) => {
+      const phone = await account('Pia');
+      quiet(phone);
+      await phone.addNode(url);
+      await phone.addNode(url2);
+      await sync(phone); // both nodes hold the keyring with its ML-KEM key
+      const published = phone.session.kemPub;
+      const { kems, ...dropped } = phone.session.keyring;
+      phone.session.keyring = { ...dropped, nodes: [hungUrl, url, url2] }; // the hung node is asked first
+      await phone.persistKeyring();
+      reach(phone, [url]);
+      await phone.syncAll(); // only the first node gets the keyring without it
+      const kit = parseKit(kitLink('https://example.test/app/', phone.session.record, [url]));
+      phone.lock();
+      const laptop = await Vault.open({ memory: true });
+      quiet(laptop);
+      const started = Date.now();
+      const session = await laptop.signInWithKit(kit, passphraseOf('Pia'), { wait: 300 });
+      assert.ok(Date.now() - started < 5000);
+      assert.equal(session.kemPub, published, 'the published key, from the other node\u2019s copy');
+      laptop.lock();
+    });
+  } finally {
+    hung.closeAllConnections();
+    hung.close();
+  }
+});
+
 /** Argon2id runs while `fn` runs (each instantiates the module and calls eh_argon2id); `fail`: each run returns an error. */
 async function argon2Runs(fn, { fail = false } = {}) {
   const real = WebAssembly.instantiate;

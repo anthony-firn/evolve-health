@@ -17,6 +17,8 @@ import { NodeClient, NodeError, normalizeNodeUrl, onRelayChange, nodeLabel } fro
 const INVITE_DAYS = 7;
 /** The most a node's answer with an account's sealed keyring can take: nodes keep keyrings of up to 2 MiB. */
 const HEADER_BYTES = 2 * 1024 * 1024 + 64 * 1024;
+/** How long a node is waited for while signing in (Emergency Kit, and recovering a lost ML-KEM key). */
+const NODE_WAIT = 15000;
 /** How long a device keeps a node's answer about a member's ML-KEM key (and waits to retry the key upgrade). */
 const KEM_RETRY_MS = 5 * 60 * 1000;
 /** A member's usable ML-KEM key in their entry is replaced by another published one at most this often. */
@@ -193,8 +195,8 @@ export class Vault {
   }
 
   /** Every way in (unlock, Emergency Kit, backup): a keyring that lost its ML-KEM key gets it back, or a new one. */
-  async readyKem(session) {
-    if (session.kemLost) await this.recoverKem(session);
+  async readyKem(session, wait) {
+    if (session.kemLost) await this.recoverKem(session, wait);
     return session;
   }
 
@@ -202,10 +204,10 @@ export class Vault {
    * This keyring has no ML-KEM key although the account published one (an app version that lost it while
    * merging keyrings): merge the keyring a node holds first, and make a new key only if that has none either.
    */
-  async recoverKem(session) {
+  async recoverKem(session, wait = NODE_WAIT) {
     for (const url of accountNodes(session.keyring)) {
-      try {
-        const remote = await this.client(url).request('GET', `/v1/accounts/${session.acct}/header`, { session });
+      try { // a node that has not answered within `wait` ms is passed over
+        const remote = await this.client(url).request('GET', `/v1/accounts/${session.acct}/header`, { session, signal: AbortSignal.timeout(wait), maxBytes: HEADER_BYTES });
         adoptKeyring(session, mergeKeyrings(session.keyring, await openHeader(session, remote.header)));
         session.record.header.version = Math.max(session.record.header.version, remote.header.version);
         if (session.kemKeys.length) break;
@@ -222,7 +224,7 @@ export class Vault {
    * (headerAad). When the newest does not open, no older one is tried: the error names the node that holds it, and an
    * older keyring opens only once the person leaves that node out.
    */
-  async signInWithKit({ acct, secretKey, nodes }, passphrase, { wait = 15000 } = {}) {
+  async signInWithKit({ acct, secretKey, nodes }, passphrase, { wait = NODE_WAIT } = {}) {
     if (!nodes.length) throw new Error('Add the address of a node that holds this account');
     if (nodes.length > KIT_NODES) throw new Error(`Kit sign-in asks at most ${KIT_NODES} nodes: leave some out.`);
     const token = await nodeAuthToken(fromB64url(secretKey), acct);
@@ -250,7 +252,7 @@ export class Vault {
         if (err instanceof DecryptError) refused.push(nodeLabel(url)); else lastError = err;
         continue;
       }
-      await this.readyKem(session);
+      await this.readyKem(session, wait);
       record.label = session.keyring.name || '';
       await this.db.putAccount(record);
       await this.start(session);
