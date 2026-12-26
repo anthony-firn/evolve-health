@@ -498,6 +498,31 @@ for (const [step, hold] of Object.entries({
   });
 }
 
+test('a write says it stored nothing only when it failed before storing anything', async () => {
+  const vault = await account('Uma');
+  try {
+    const profile = await vault.createProfile({ kind: 'person', name: 'Uma' });
+    const failure = (promise) => promise.then(() => assert.fail('it was written'), (err) => err);
+    const stored = async () => (await vault.db.getOps(profile.id)).length;
+    const before = await stored();
+    profile.canWrite = () => false;
+    assert.equal((await failure(profile.put('note', { title: 'viewer' }))).unwritten, true, 'refused before sealing');
+    delete profile.canWrite;
+    crypto.subtle.encrypt = async () => { delete crypto.subtle.encrypt; throw new DOMException('The operation failed', 'OperationError'); };
+    assert.equal((await failure(profile.put('note', { title: 'seal' }))).unwritten, true, 'failed while sealing');
+    profile.sealOp = async () => { delete profile.sealOp; throw 'not an Error'; };
+    assert.equal(await failure(profile.put('note', { title: 'text' })), 'not an Error', 'passed on unchanged');
+    profile.sealOp = async () => { delete profile.sealOp; throw null; };
+    assert.equal(await failure(profile.put('note', { title: 'null' })), null);
+    assert.equal(await stored(), before, 'none of these stored anything');
+    vault.db.addOps = async () => { delete vault.db.addOps; throw new Error('The disk is full'); };
+    assert.equal((await failure(profile.put('note', { title: 'store' }))).unwritten, undefined, 'storing may have begun');
+    profile.ingest = async () => { delete profile.ingest; throw new Error('A listener failed'); };
+    assert.equal((await failure(profile.put('note', { title: 'after' }))).unwritten, undefined, 'stored, then failed');
+    assert.equal(await stored(), before + 1);
+  } finally { vault.lock(); }
+});
+
 test('a demoted, then removed, helper keeps their history but cannot add to it', async () => {
   const rue = await account('Rue');
   await rue.addNode(url);
