@@ -85,7 +85,7 @@ export async function render({ keepScroll = false } = {}) {
   renderChrome();
   if (keepScroll) window.scrollTo(0, scroll); else window.scrollTo(0, 0);
   if (!keepScroll) main.querySelector('[autofocus]')?.focus();
-  if (removal && !keepScroll) offerRemoval(); // on a new page or after unlocking, not on every redraw
+  if (removal) offerRemoval();
 }
 
 function renderChrome() {
@@ -170,20 +170,22 @@ export function bindVault() {
 }
 
 // A removal made at the same moment as another change did not hold (Vault.applyMembership): offer to make it again.
-// The offer stays until it is answered: closed by a lock, a page change or Escape, it comes back on the next page.
+// The offer stays until it is answered: closed by a lock, a page change or Escape, it comes back on another page or
+// after unlocking (any draw can be the one that offers it: a background redraw can take the place of the page's own).
 let removal = null;
 let offering = false;
 async function offerRemoval() {
   const space = removal && app.vault.session?.acct === removal.acct ? app.vault.space(removal.id) : null;
-  if (!space || offering) return;
+  if (!space || offering || (removal.closed?.session === app.vault.session && removal.closed.hash === location.hash)) return;
   offering = true;
   try {
     const { accts } = removal;
+    const shown = { session: app.vault.session, hash: location.hash };
     const names = (await app.vault.members(space)).filter((m) => accts.includes(m.acct)).map((m) => m.name);
     if (!names.length) { removal = null; return; }
     const body = `${names.join(', ')} can open ${space.profile.name || 'this profile'} again: they were removed at the same moment as another change to who has access, and that change was kept. What was written here after their removal stays hidden from them.`;
     const again = await confirmDialog('A removal did not hold', body, { ok: 'Remove again', danger: true });
-    if (again === undefined) return;
+    if (again === undefined) { removal.closed = shown; return; }
     removal = null;
     if (!again) return;
     try {
