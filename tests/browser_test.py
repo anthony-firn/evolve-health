@@ -347,6 +347,8 @@ def main():
             expect(rosa.locator('dialog')).to_have_count(0)
             unlock_rosa()
             assert visits() == before, 'a recording was saved after the vault locked while it was encrypting'
+            chunks = "(id) => import('./src/ui/main.mjs').then(({ app }) => app.vault.db.blobHashes(id)).then((h) => h.length)"
+            kept = rosa.evaluate(chunks, pid)
             record_therapy()
             rosa.evaluate("""(id) => import('./src/ui/main.mjs').then((m) => {
                 const space = m.app.vault.space(id), save = space.saveFile;
@@ -356,6 +358,7 @@ def main():
             expect(rosa.locator('input[autocomplete=current-password]')).to_be_visible()
             unlock_rosa()
             assert visits() == before, 'a recording was saved after the vault locked before it was written'
+            assert rosa.evaluate(chunks, pid) == kept, 'the encrypted parts of a recording no record holds were kept'
             # auto-lock never stops a recording, waits three times as long while its question is open (which says so),
             # then locks and saves nothing; the clock is moved forward rather than waited for
             idle = """(minutes) => import('./src/ui/main.mjs').then((m) => {

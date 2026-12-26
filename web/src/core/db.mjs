@@ -40,6 +40,7 @@ export class MemoryDB {
     this.blobs.get(space).set(hash, data.slice());
   }
   async getBlob(space, hash) { return this.blobs.get(space)?.get(hash) || null; }
+  async deleteBlobs(space, hashes) { for (const hash of hashes) this.blobs.get(space)?.delete(hash); }
   async blobHashes(space) { return [...(this.blobs.get(space)?.keys() || [])]; }
   async getMeta(k) { const v = this.meta.get(k); return v === undefined ? null : structuredClone(v); }
   async setMeta(k, v) { this.meta.set(k, structuredClone(v)); }
@@ -97,6 +98,11 @@ export class IdbDB {
   }
   async putBlob(space, hash, data) { await req(this.store('blobs', 'readwrite').put({ space, hash, data })); }
   async getBlob(space, hash) { return (await req(this.store('blobs').get([space, hash])))?.data || null; }
+  async deleteBlobs(space, hashes) {
+    const tx = this.db.transaction('blobs', 'readwrite'), store = tx.objectStore('blobs');
+    for (const hash of hashes) store.delete([space, hash]);
+    await done(tx);
+  }
   async blobHashes(space) {
     return (await req(this.store('blobs').index('space').getAllKeys(space))).map((k) => k[1]);
   }

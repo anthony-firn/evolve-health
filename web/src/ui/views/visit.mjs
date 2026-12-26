@@ -167,7 +167,7 @@ export async function recorder(app, space, rid) {
           if (!open()) return;
           const file = await space.saveFile(audio.bytes, { name, type: audio.type });
           base.recordings = [...(base.recordings || []), { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() }];
-          if (!open()) return;
+          if (!open()) { await space.discardFile(file); return; } // its chunks would otherwise stay with nothing to open them
           const id = await space.put('visit', base, existing?.rid);
           appState.hold = false;
           toast('Recording saved and encrypted');
