@@ -117,15 +117,24 @@ export function toast(message, kind = '') {
   toastTimer = setTimeout(() => { el.className = 'toast'; }, kind === 'error' ? 6000 : 3200);
 }
 
-/** A modal <dialog>. `build(close)` returns its content. Resolves with the value passed to close(). */
-export function modal(build, { label = 'Dialog', wide = false } = {}) {
+/**
+ * A modal <dialog>. `build(close)` returns its content. Resolves with the value passed to close(). It opens with focus
+ * on its heading, so the question is read first and a second press of Enter does not answer it.
+ */
+export function modal(build, { label, wide = false } = {}) {
   return new Promise((resolve) => {
     const dlg = h(`dialog.modal${wide ? '.wide' : ''}`, { 'aria-label': label });
     const close = (value) => { dlg.close(); dlg.remove(); resolve(value); };
     dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(undefined); });
     append(dlg, [build(close)]);
+    const head = dlg.querySelector('h1, h2');
+    if (head) {
+      head.tabIndex = -1;
+      if (!label) dlg.setAttribute('aria-labelledby', head.id ||= `dlg-${Math.random().toString(36).slice(2, 9)}`);
+    } else if (!label) dlg.setAttribute('aria-label', 'Dialog');
     document.body.append(dlg);
     dlg.showModal();
+    head?.focus();
   });
 }
 
