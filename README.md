@@ -163,7 +163,9 @@ on Linux x86-64; other hosts have not been tried).
   devices converging through a real node; Emergency Kit sign-in; caregiver invite, approve, contribute,
   role change, removal with key rotation; forged membership rejected; malformed or out-of-window operations
   skipped; records with an object where text is shown not used and counted, an older copy shown marked,
-  records earlier versions wrote still open; membership pinned against rollback; hosted shares; a node's 403 alone never removes a profile;
+  records earlier versions wrote still open; membership rollback refused on a device whose keyring holds the pin
+  (at Emergency Kit sign-in only when a node in the Kit answers with the current keyring, see SECURITY.md); hosted
+  shares; a node's 403 alone never removes a profile;
   keyrings from before ML-KEM migrating on unlock (also on two devices at once) and a lost key recovered from a
   node, v1 grants and invite replies still read, the key upgrade running by itself and removing v1 grants from
   the node, v1 grants refused after it, members without a usable ML-KEM key (or with one failing the FIPS 203

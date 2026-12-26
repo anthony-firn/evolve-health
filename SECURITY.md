@@ -60,7 +60,7 @@ Please use GitHub's private vulnerability reporting on this repository rather th
 
 | Purpose | Construction |
 |---|---|
-| Passphrase stretching | Argon2id, m = 64 MiB, t = 3, p = 1, 16-byte salt (Rust `argon2` crate compiled to WebAssembly, run in a worker) |
+| Passphrase stretching | Argon2id, m = 64 MiB, t = 3, p = 1, 16-byte salt (Rust `argon2` crate compiled to WebAssembly, run in a worker). Settings that come with an account (from a node, a stored record or a backup) are used only within 1 to 4 lanes, 1 to 10 passes and 8 KiB per lane up to 256 MiB, with a 16-byte salt; others are refused, not clamped, and nodes take no others, so a node cannot make signing in hang or run out of memory |
 | Account key | HKDF-SHA-256(Argon2id(passphrase) followed by the Secret Key, info = account id), used as an AES-256-GCM key |
 | Node sign-in proof | HKDF-SHA-256(Secret Key); the node stores only its SHA-256 |
 | Identity | Ed25519 signing key and X25519 key per account (Web Crypto), and an ML-KEM-1024 key (FIPS 203, libcrux-ml-kem compiled to WebAssembly) whose public key the account signs; account id = first 128 bits of SHA-256(Ed25519 public key) |
@@ -125,8 +125,13 @@ Locking drops it; text copies are released, not zeroed.
   the card; the issuer is not checked against a list of recognized issuers.
 - The 12-digit safety code is about 40 bits; someone holding an invite link could search for a key that
   matches it with days of computing.
-- A cancelled invite can come back after two devices' keyrings are merged, and requests from one invite
-  stay approvable after it is used.
+- Requests and invites decided on one device are kept as decided in the keyring (an invite until it expires,
+  a request for a year, at most 1,000 entries): a keyring merge does not bring them back, and an approved or
+  cancelled invite takes its other replies with it. Another device of the account can still approve a request
+  it holds, or another reply to that invite, until its keyring has merged the one with the decision; a merge
+  made by an app from before this list can bring them back; and a request kept on a device away for more
+  than a year shows again. An approval is still refused when the profile lists the person as added or
+  removed since the request came in.
 - A manager can change another member's encryption key entry or the node list; membership documents have
   no member limit, so a very large one is slow to verify. An ML-KEM key in an entry must carry the member's
   own signature, but that signature is Ed25519.

@@ -9,6 +9,7 @@ import { fromResources } from '../web/src/health/fhir.mjs';
 import { recordingName, VisitRecorder } from '../web/src/ui/recorder.mjs';
 import { followUpDate } from '../web/src/health/transcript.mjs';
 import { APP_CSP } from '../node/server.mjs';
+import { kdfInRange } from '../web/src/lib/kdf.mjs';
 
 test('attachments open in a tab only as types that cannot run script', () => {
   for (const t of ['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif', 'text/plain', 'TEXT/PLAIN; charset=utf-8']) assert.ok(inlineType(t), t);
@@ -49,6 +50,18 @@ test('the 5-try PIN limit is described as a promise of the node, not of the link
     assert.ok(claims.length, file);
     for (const claim of claims) assert.match(claim, /node you trust/, `${file}: ${claim}`);
   }
+});
+
+test('the docs state the key-stretching bounds the app keeps to, qualify rollback protection, and list no invite gap since fixed', async () => {
+  const read = (file) => readFile(new URL(`../${file}`, import.meta.url), 'utf8');
+  const [security, readme] = [await read('SECURITY.md'), await read('README.md')];
+  const at = (k) => kdfInRange({ alg: 'argon2id', salt: 'A'.repeat(22), ...k });
+  assert.deepEqual([at({ m: 262144, t: 10, p: 4 }), at({ m: 8, t: 1, p: 1 }), at({ m: 262145, t: 1, p: 1 }), at({ m: 32, t: 11, p: 4 }), at({ m: 40, t: 1, p: 5 })], [true, true, false, false, false]);
+  assert.match(security, /1 to 4 lanes, 1 to 10 passes and 8 KiB per lane up to 256 MiB/);
+  for (const [file, text] of [['SECURITY.md', security], ['README.md', readme]]) {
+    for (const claim of text.split(/(?<=[.;|])\s/).filter((s) => /roll(ed)? (membership )?back|rollback/.test(s))) assert.match(claim, /keyring/, `${file}: ${claim}`);
+  }
+  assert.doesNotMatch(security, /cancelled invite can come back/, 'a keyring merge keeps decided invites decided (core tests)');
 });
 
 test('the served app carries an exact copy of NOTICE, which holds the notices for the QR encoder and the Argon2 and ML-KEM module', async () => {
