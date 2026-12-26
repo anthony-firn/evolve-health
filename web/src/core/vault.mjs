@@ -33,15 +33,24 @@ export class MembershipError extends Error {
  * one held; when the keyCheck names a key this device does not have, it has none to write with until it gets it.
  */
 async function chooseKeys(held, granted, doc) {
+  const { keys, otherKeys: others } = addKeys(held, granted);
+  const e = String(doc.epoch);
+  const candidates = [...new Set([granted?.keys?.[e], keys[e], ...(others[e] || [])].filter(Boolean))];
+  let write = keyCheckCurrent(doc) ? undefined : candidates[0];
+  if (keyCheckCurrent(doc)) for (const key of candidates) if (await epochKeyCheck(doc.space, doc.epoch, key) === doc.keyCheck) { write = key; break; }
+  return writeWith({ keys, otherKeys: others }, e, write);
+}
+/** The keys held ({ keys, otherKeys }) with the ones `granted` brings added; another key for an epoch held goes to otherKeys. */
+function addKeys(held, granted) {
   const keys = { ...held.keys };
   const others = structuredClone(held.otherKeys || {});
   const keep = (epoch, key) => { if (key !== keys[epoch] && !(others[epoch] || []).includes(key)) others[epoch] = [...(others[epoch] || []), key]; };
   for (const [epoch, list] of Object.entries(granted?.otherKeys || {})) for (const key of list) keep(epoch, key);
   for (const [epoch, key] of Object.entries(granted?.keys || {})) if (Object.hasOwn(keys, epoch)) keep(epoch, key); else keys[epoch] = key;
-  const e = String(doc.epoch);
-  const candidates = [...new Set([granted?.keys?.[e], keys[e], ...(others[e] || [])].filter(Boolean))];
-  let write = keyCheckCurrent(doc) ? undefined : candidates[0];
-  if (keyCheckCurrent(doc)) for (const key of candidates) if (await epochKeyCheck(doc.space, doc.epoch, key) === doc.keyCheck) { write = key; break; }
+  return { keys, otherKeys: others };
+}
+/** Those keys with `write` (or none: undefined) the key to write with for epoch `e`; the key it replaces opens records still. */
+function writeWith({ keys, otherKeys: others }, e, write) {
   if (write !== keys[e]) {
     if (keys[e] !== undefined) others[e] = [...(others[e] || []), keys[e]];
     if (write === undefined) delete keys[e]; else keys[e] = write;
@@ -836,16 +845,35 @@ export class Vault {
   /**
    * Change the membership document. It is used on this device only once the profile's home node has taken it (a
    * profile without nodes: at once), so two devices can never each go on with their own version; changes need
-   * the home node, records do not. Throws MembershipError when it did not take it.
+   * the home node, records do not. Throws MembershipError when it did not take it. `retry`: made again on top of a
+   * change that came first (onLatest).
    */
-  async updateMembership(space, change) {
-    const signed = await this.prepareMembership(space, change);
-    const taken = await this.publishOrThrow(space, signed);
-    space.membership = signed;
-    await this.db.setMeta(`membership:${space.id}`, signed);
-    if (taken) pin(this.keyring.spaces[space.id], signed);
-    await this.persistKeyring();
-    return signed;
+  async updateMembership(space, change, { retry = true } = {}) {
+    const attempt = async (base, again) => {
+      const signed = await this.prepareMembership(space, change, base, again);
+      const taken = await this.publishOrThrow(space, signed, { base });
+      if (!taken && space.membership !== base) throw new MembershipError('conflict'); // no node compared them: changed here meanwhile
+      space.membership = signed;
+      await this.db.setMeta(`membership:${space.id}`, signed);
+      if (taken) pin(this.keyring.spaces[space.id], signed);
+      await this.persistKeyring();
+      return signed;
+    };
+    return retry ? this.onLatest(space, attempt) : attempt(space.membership, false);
+  }
+
+  /**
+   * `attempt(base, again)` makes a membership change on top of `base`, the document as it is when it starts, taken
+   * once: every part of the change is made from it, and the home node takes the change only while it still holds
+   * that document. When another change came first (a conflict, with the newer document loaded), it is made once
+   * more on top of that one (`again`); if it no longer fits there, that is a conflict too, and nothing changed.
+   */
+  async onLatest(space, attempt) {
+    const base = space.membership;
+    try { return await attempt(base, false); } catch (err) {
+      if (!(err instanceof MembershipError && err.reason === 'conflict') || space.membership === base) throw err;
+    }
+    return attempt(space.membership, true);
   }
 
   /**
@@ -855,10 +883,10 @@ export class Vault {
    * with the home node's document loaded if it verifies). Then copied to the other nodes; sync copies it to any that
    * miss it now.
    */
-  async publishOrThrow(space, signed, { home = homeOf(space.membership) ?? homeOf(signed) } = {}) {
+  async publishOrThrow(space, signed, { base = space.membership, home = homeOf(base) ?? homeOf(signed) } = {}) {
     if (!home) return false;
     const put = (url, query) => this.client(url).request('PUT', `/v1/spaces/${space.id}?${query}`, { session: this.session, body: signed });
-    try { await put(home, `base=${space.membership.sig}`); } catch (err) {
+    try { await put(home, `base=${base.sig}`); } catch (err) {
       if (err instanceof NodeError && err.status === 409) { await this.syncMembership(space, home).catch(() => {}); throw new MembershipError('conflict'); }
       throw err instanceof NodeError ? new MembershipError('refused', err.message) : new MembershipError('unreachable');
     }
@@ -866,20 +894,25 @@ export class Vault {
     return true;
   }
 
-  /** The next version of the membership document after `change`, signed and checked, not yet used. */
-  async prepareMembership(space, change) {
-    const next = await change(structuredClone(space.membership));
-    next.version = space.membership.version + 1; // the home node takes only the version after the one it holds
+  /**
+   * The version of the membership document after `base` (the current one when it starts; see onLatest) with
+   * `change`, signed and checked, not yet used.
+   */
+  async prepareMembership(space, change, base = space.membership, again = false) {
+    let next;
+    // Made again on top of a newer document (onLatest), a change that no longer fits it was overtaken by it.
+    try { next = await change(structuredClone(base)); } catch (err) { throw again ? new MembershipError('conflict') : err; }
+    next.version = base.version + 1; // the home node takes only the version after the one it holds
     if (!next.nodes?.length) { delete next.home; delete next.homeId; } else {
-      if (next.home === undefined) next.home = homeOf(space.membership) ?? homeOf(next); // written down, so adding a node never moves it
-      if (next.home !== homeOf(space.membership)) { next.homeMoved = next.version; delete next.homeId; } // see checkMembership
+      if (next.home === undefined) next.home = homeOf(base) ?? homeOf(next); // written down, so adding a node never moves it
+      if (next.home !== homeOf(base)) { next.homeMoved = next.version; delete next.homeId; } // see checkMembership
       if (next.homeId === undefined && next.owner === this.session.acct) next.homeId = await this.nodeId(next.home); // how it knows itself
       if (next.homeId === undefined) delete next.homeId;
     }
     // Viewers listed before write windows existed keep the window they had: up to the last change.
-    for (const m of next.members) if (m.role === 'viewer' && m.writeUntil === undefined) m.writeUntil = space.membership.updatedAt || 0;
+    for (const m of next.members) if (m.role === 'viewer' && m.writeUntil === undefined) m.writeUntil = base.updatedAt || 0;
     const signed = await signMembership(this.session, next);
-    const problem = await checkMembership(signed, space.membership);
+    const problem = await checkMembership(signed, base);
     if (problem) throw new Error(`That change is not allowed (${problem})`);
     return signed;
   }
@@ -914,12 +947,12 @@ export class Vault {
    * member, so nodes answering with different keys cannot keep rewriting the document. This account's own comes
    * from the session.
    */
-  async memberKems(space) {
+  async memberKems(space, doc = space.membership) {
     const swaps = this.keyring.spaces[space.id]?.kemSwaps || {};
     const found = new Map();
-    for (const m of space.membership.members) {
+    for (const m of doc.members) {
       const kem = m.acct === this.session.acct ? (this.session.kemPub ? { kemPub: this.session.kemPub, kemSig: this.session.kemSig } : null)
-        : await this.lookupKem(m, space.membership.nodes || []);
+        : await this.lookupKem(m, doc.nodes || []);
       if (!kem || kem.kemPub === m.kemPub || (kemPubOk(m.kemPub) && Date.now() - (swaps[m.acct] || 0) < KEM_SWAP_MS)) continue;
       found.set(m.acct, kem);
     }
@@ -947,12 +980,13 @@ export class Vault {
     const before = space.membership;
     try {
       await this.updateMembership(space, async (doc) => {
+        if (!space.rawKeys[doc.epoch]) throw new MembershipError('conflict'); // a newer document whose key is not here yet
         for (const m of doc.members) if (found.has(m.acct)) Object.assign(m, found.get(m.acct));
         const to = { ...doc, members: doc.members.filter((m) => share || found.has(m.acct)) };
         const otherKeys = (acct) => (withheld(this.keyring.spaces[space.id], doc, acct) ? {} : space.otherKeys);
         doc.grants = { ...doc.grants, ...await regrant(to, space.rawKeys, this.session.acct, { self: true, otherKeys }) };
         return doc;
-      });
+      }, { retry: false }); // what is due was worked out from the document before: the next sync works it out again
     } catch (err) {
       if (err instanceof MembershipError && err.reason === 'conflict') return; // another change won and is loaded; the next sync tries again
       throw err;
@@ -981,16 +1015,23 @@ export class Vault {
    * here, so neither writes records under a key the other never gets. Records keep their keys: earlier epochs'
    * keys travel inside the new grants.
    */
-  async rotateKeys(space, edit = () => {}, { home } = {}) {
+  async rotateKeys(space, edit = null, { home } = {}) {
+    // Refused because another change came first, a change made with it is made again on top of that one; a
+    // rotation alone is not: the other change may have done what it was for (see upgradeSharing, autoUpgrade).
+    const attempt = (base, again) => this.rotateOn(space, base, again, edit, home);
+    return edit ? this.onLatest(space, attempt) : attempt(space.membership, false);
+  }
+
+  /** rotateKeys on top of `base` (see onLatest). */
+  async rotateOn(space, base, again, edit, home) {
     needKey(space); // otherwise the new grants would lose the current key, and the names sealed with it
-    const names = (await openMeta(space.membership, space.rawKeys)).names || {};
     const entry = this.keyring.spaces[space.id];
-    const keys = { ...space.rawKeys };
+    const keys = { ...space.rawKeys }; // taken with the document, before anything waits
     const others = structuredClone(entry.otherKeys || {});
-    const kems = await this.memberKems(space);
-    const before = space.membership;
+    const names = (await openMeta(base, keys)).names || {};
+    const kems = await this.memberKems(space, base);
     const signed = await this.prepareMembership(space, async (doc) => {
-      await edit(doc, names);
+      await edit?.(doc, names);
       for (const m of doc.members) if (kems.has(m.acct)) Object.assign(m, kems.get(m.acct));
       doc.epoch += 1;
       // A key this device already holds for that epoch (another side of a split) stays, for reading.
@@ -1001,16 +1042,21 @@ export class Vault {
       doc.grants = await regrant(doc, keys, this.session.acct, { self: true, otherKeys: (acct) => (withheld(entry, doc, acct) ? {} : others) });
       doc.meta = await sealMeta(doc, keys, { names });
       return doc;
-    });
-    const taken = await this.publishOrThrow(space, signed, home ? { home } : {});
-    entry.keys = keys;
-    setOtherKeys(entry, others);
-    space.setKeys(keys, others);
+    }, base, again);
+    const taken = await this.publishOrThrow(space, signed, { base, ...(home && { home }) });
+    if (!taken && space.membership !== base) throw new MembershipError('conflict'); // no node compared them: changed here meanwhile
+    // Added to the keys held now, not put in their place: a keyring merge may have brought others meanwhile, and put
+    // its keyring in place of the one `entry` is in.
+    const kept = this.keyring.spaces[space.id];
+    const held = writeWith(addKeys(kept, { keys, otherKeys: others }), signed.epoch, keys[signed.epoch]);
+    kept.keys = held.keys;
+    setOtherKeys(kept, held.otherKeys);
+    space.setKeys(held.keys, held.otherKeys);
     space.membership = signed;
     await this.db.setMeta(`membership:${space.id}`, signed);
-    keepUndone(entry, signed);
-    if (taken) pin(entry, signed);
-    this.noteKemSwaps(space, before, kems);
+    keepUndone(kept, signed);
+    if (taken) pin(kept, signed);
+    this.noteKemSwaps(space, base, kems);
     await this.persistKeyring();
   }
 
@@ -1175,10 +1221,10 @@ export class Vault {
     // no grant, and get it once they publish a key (catchUpGrants); until then the profile stays pending for them.
     const kem = kemPubOk(req.kemPub) ? { kemPub: req.kemPub, kemSig: req.kemSig } : await this.lookupKem(member, space.membership.nodes || []);
     if (kem) Object.assign(member, kem);
-    const before = space.membership.former?.find((m) => m.acct === req.acct);
-    if (member.role === 'viewer') member.writeUntil = before ? before.writeUntil ?? before.removed : 0;
-    const names = (await openMeta(space.membership, space.rawKeys)).names || {};
-    await this.updateMembership(space, async (doc) => {
+    await this.updateMembership(space, async (doc) => { // all from `doc`, the document it changes (see onLatest)
+      const before = doc.former?.find((m) => m.acct === req.acct);
+      if (member.role === 'viewer') member.writeUntil = before ? before.writeUntil ?? before.removed : 0;
+      const names = (await openMeta(doc, space.rawKeys)).names || {};
       member.addedIn = doc.version + 1;
       doc.members = [...doc.members.filter((m) => m.acct !== member.acct), member];
       doc.former = (doc.former || []).filter((m) => m.acct !== member.acct);
@@ -1196,8 +1242,8 @@ export class Vault {
 
   async changeRole(space, acct, role) {
     needKey(space);
-    const names = (await openMeta(space.membership, space.rawKeys)).names || {};
     await this.updateMembership(space, async (doc) => {
+      const names = (await openMeta(doc, space.rawKeys)).names || {}; // from the document it changes (see onLatest)
       const m = doc.members.find((x) => x.acct === acct);
       if (!m || m.role === 'owner') throw new Error('That person’s access cannot be changed');
       if (role !== 'viewer') delete m.writeUntil;

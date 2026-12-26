@@ -1243,14 +1243,15 @@ test('a membership change no node took leaves nothing changed, and says why', as
   assert.deepEqual(owner.keyring.nodes, [url], 'not added when the account could not register there');
   owner.client = real;
 
-  // Another device changed it first: this one loads that change and changes nothing of its own.
+  // Another device changed it first, so that this change no longer fits: this one loads that change and changes
+  // nothing of its own.
   const laptop = await Vault.open({ memory: true });
   await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', owner.session.record, [url])), passphraseOf('Pam'));
   await sync(laptop);
-  await laptop.changeRole(laptop.space(profile.id), helper.session.acct, 'viewer');
-  await assert.rejects(owner.removeMember(profile, helper.session.acct), /Someone changed who has access at the same moment/);
+  await laptop.removeMember(laptop.space(profile.id), helper.session.acct);
+  await assert.rejects(owner.changeRole(profile, helper.session.acct, 'viewer'), /Someone changed who has access at the same moment/);
   assert.equal(profile.membership.sig, laptop.space(profile.id).membership.sig, 'it has their change now');
-  assert.equal(memberOf(profile.membership, helper.session.acct).role, 'viewer');
+  assert.equal(memberOf(profile.membership, helper.session.acct), null);
   owner.lock(); helper.lock(); laptop.lock();
 });
 
@@ -2345,4 +2346,200 @@ test('every way a device gets a profile, across home changes and home node state
     }
   } catch (err) { failures.push(`main/lowest-dead: ${err.stack}`); }
   assert.deepEqual(failures, []);
+});
+
+/**
+ * The owner's phone and laptop, on a profile whose home node is `url`, with a manager and two contributors (helper,
+ * other). Nothing syncs by itself (quiet), so each test decides what lands where, and when.
+ */
+async function ownerTwoDevices(name) {
+  const phone = await account(name);
+  await phone.addNode(url);
+  const profile = await phone.createProfile({ kind: 'person', name });
+  await profile.put('allergy', { substance: 'Pollen' });
+  await sync(phone);
+  const manager = await invite(phone, profile, `${name} M`, 'manager');
+  const helper = await invite(phone, profile, `${name} H`);
+  const other = await invite(phone, profile, `${name} O`);
+  const laptop = await Vault.open({ memory: true });
+  await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [url])), passphraseOf(name));
+  const all = [phone, laptop, manager, helper, other];
+  for (const v of all) quiet(v);
+  for (const v of all) await sync(v); // and any sync started before is over
+  return { phone, laptop, profile, onLaptop: laptop.space(profile.id), manager, helper, other, all };
+}
+const gated = () => { let release; const gate = new Promise((resolve) => { release = resolve; }); return { gate, release }; };
+
+// A change takes the document it changes once, at its start: one built on the document from before another device's
+// change landed is refused by the home node, then made again on top of that change, which stays. Each case holds the
+// laptop's change open (in sealing the names, after it copied the document) while the phone's change lands on it.
+for (const [what, land] of Object.entries({
+  'a manager demoted': async ({ phone, profile, manager }) => {
+    await phone.changeRole(profile, manager.session.acct, 'contributor');
+    return (doc) => assert.equal(memberOf(doc, manager.session.acct)?.role, 'contributor', 'the demotion stays');
+  },
+  'someone just approved': async ({ phone, profile, all }) => {
+    const { code } = await phone.createInvite(profile, { role: 'contributor', label: 'Newcomer' });
+    const newcomer = await account('Nell');
+    all.push(newcomer);
+    await newcomer.acceptInvite(code);
+    await phone.syncAll();
+    await phone.approveRequest(phone.requests()[0].id);
+    return (doc) => assert.ok(memberOf(doc, newcomer.session.acct), 'the person just approved stays');
+  },
+})) {
+  test(`a change made while another device's change lands is made on top of it (${what})`, async () => {
+    const s = await ownerTwoDevices('Ada');
+    try {
+      const { gate, release } = gated();
+      const begun = holdNext(crypto.subtle, 'encrypt', gate);
+      const changing = s.laptop.changeRole(s.onLaptop, s.helper.session.acct, 'viewer');
+      await begun;
+      const check = await land(s);
+      await sync(s.laptop);
+      release();
+      await changing;
+      const doc = await docAt(s.laptop, url, s.profile.id);
+      assert.equal(s.onLaptop.membership.sig, doc.sig, 'the laptop uses what the home node holds');
+      assert.equal(memberOf(doc, s.helper.session.acct)?.role, 'viewer', 'with the laptop\u2019s change');
+      check(doc);
+    } finally { for (const v of s.all) v.lock(); }
+  });
+}
+
+test('a change that no longer fits once another device\u2019s change landed is refused as one made at the same moment, and nothing changed', async () => {
+  const s = await ownerTwoDevices('Ike');
+  try {
+    const { gate, release } = gated();
+    const begun = holdNext(crypto.subtle, 'encrypt', gate);
+    const changing = s.laptop.changeRole(s.onLaptop, s.helper.session.acct, 'viewer');
+    await begun;
+    await s.phone.removeMember(s.profile, s.helper.session.acct);
+    await sync(s.laptop);
+    const removal = s.profile.membership;
+    release();
+    await assert.rejects(changing, (err) => err instanceof MembershipError && err.reason === 'conflict');
+    assert.equal((await docAt(s.laptop, url, s.profile.id)).sig, removal.sig, 'the removal stays as it was');
+    assert.equal(s.onLaptop.membership.sig, removal.sig);
+  } finally { for (const v of s.all) v.lock(); }
+});
+
+test('a removal made while another device replaced the profile key is made on top of it: the grants it writes have that key too', async () => {
+  const s = await ownerTwoDevices('Bea');
+  try {
+    const { gate, release } = gated();
+    const begun = holdNext(s.laptop, 'memberKems', gate);
+    const removing = s.laptop.removeMember(s.onLaptop, s.other.session.acct);
+    await begun;
+    await s.phone.rotateKeys(s.profile); // epoch 2, from the phone
+    await s.profile.put('note', { title: 'epoch 2' });
+    await sync(s.phone);
+    await sync(s.laptop);
+    release();
+    await removing;
+    const doc = await docAt(s.laptop, url, s.profile.id);
+    assert.equal(s.onLaptop.membership.sig, doc.sig);
+    assert.equal(doc.epoch, 3);
+    assert.equal(memberOf(doc, s.other.session.acct), null, 'removed');
+    // The helper syncs for the first time since epoch 2: its keys come from the grant the laptop wrote.
+    await sync(s.helper); await sync(s.helper);
+    assert.deepEqual(titles(s.helper.space(s.profile.id)), ['epoch 2'], 'what was written at epoch 2 opens for the other members');
+    assert.ok(s.onLaptop.rawKeys[2] && s.laptop.keyring.spaces[s.profile.id].keys[2], 'the laptop keeps the key of epoch 2');
+  } finally { for (const v of s.all) v.lock(); }
+});
+
+test('a removal made while another device removed someone else keeps both removals, and neither person gets the new key', async () => {
+  const s = await ownerTwoDevices('Cy');
+  try {
+    const { gate, release } = gated();
+    // Held inside the change, after it copied the document: at its first hash (the new key's keyCheck).
+    const begun = new Promise((ready) => {
+      s.laptop.memberKems = async function (...args) {
+        delete s.laptop.memberKems;
+        const found = await Vault.prototype.memberKems.apply(this, args);
+        ready(holdNext(crypto.subtle, 'digest', gate));
+        return found;
+      };
+    });
+    const removing = s.laptop.removeMember(s.onLaptop, s.helper.session.acct);
+    await begun;
+    await s.phone.removeMember(s.profile, s.other.session.acct);
+    await sync(s.laptop);
+    release();
+    await removing;
+    const doc = await docAt(s.laptop, url, s.profile.id);
+    assert.equal(s.onLaptop.membership.sig, doc.sig);
+    for (const v of [s.helper, s.other]) {
+      assert.equal(memberOf(doc, v.session.acct), null, 'removed');
+      assert.equal(doc.grants[v.session.acct], undefined, 'and no grant');
+    }
+    assert.ok(memberOf(doc, s.manager.session.acct) && doc.grants[s.manager.session.acct], 'the manager stays, with a grant');
+  } finally { for (const v of s.all) v.lock(); }
+});
+
+test('without a node, a change made while another change on the device is made goes on top of it', async () => {
+  const owner = await account('Dot');
+  const helpers = [];
+  try {
+    await owner.addNode(url);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Dot' });
+    await sync(owner);
+    helpers.push(await invite(owner, profile, 'Eda'), await invite(owner, profile, 'Fay'));
+    await owner.removeNode(url);
+    assert.equal(homeOf(profile.membership), null, 'the profile has no node');
+    quiet(owner);
+    const [eda, fay] = helpers.map((v) => v.session.acct);
+    const { gate, release } = gated();
+    const begun = holdNext(crypto.subtle, 'encrypt', gate);
+    const first = owner.changeRole(profile, eda, 'viewer');
+    await begun;
+    await owner.changeRole(profile, fay, 'viewer');
+    release();
+    await first;
+    assert.equal(memberOf(profile.membership, eda)?.role, 'viewer');
+    assert.equal(memberOf(profile.membership, fay)?.role, 'viewer', 'the other change stays');
+  } finally { owner.lock(); for (const v of helpers) v.lock(); }
+});
+
+test('without a node, a key replacement started before another one on the device is refused, and every key stays', async () => {
+  const owner = await account('Dee');
+  try {
+    const profile = await owner.createProfile({ kind: 'person', name: 'Dee' });
+    assert.equal(homeOf(profile.membership), null, 'the profile has no node');
+    const { gate, release } = gated();
+    const begun = holdNext(owner, 'memberKems', gate);
+    const rotating = owner.rotateKeys(profile);
+    await begun;
+    await owner.rotateKeys(profile);
+    await profile.put('note', { title: 'epoch 2' });
+    release();
+    await assert.rejects(rotating, (err) => err.reason === 'conflict');
+    assert.equal(profile.epoch, 2, 'nothing changed');
+    assert.ok(profile.rawKeys[2] && owner.keyring.spaces[profile.id].keys[2], 'the key of epoch 2 stays');
+    assert.deepEqual(titles(profile), ['epoch 2']);
+  } finally { owner.lock(); }
+});
+
+test('a key replacement while a keyring merge brings another key keeps that key, in the keyring the merge took', async () => {
+  const s = await ownerTwoDevices('Gus');
+  try {
+    const id = s.profile.id, extra = newEpochKey();
+    holdBack(s.phone, id); // no catch-up grants from the phone: the key stays only in its keyring
+    s.phone.keyring.spaces[id].otherKeys = { 1: [extra] }; // as from the other side of a split
+    await s.phone.persistKeyring();
+    await sync(s.phone);
+    const { gate, release } = gated();
+    const begun = holdNext(s.laptop, 'memberKems', gate);
+    const rotating = s.laptop.rotateKeys(s.onLaptop);
+    await begun;
+    await s.laptop.mergeRemoteKeyring(s.laptop.client(url));
+    assert.ok(s.onLaptop.otherKeys[1]?.includes(extra), 'the merge brought it');
+    release();
+    await rotating;
+    const entry = s.laptop.keyring.spaces[id];
+    for (const [keys, others, where] of [[s.onLaptop.rawKeys, s.onLaptop.otherKeys, 'in use'], [entry.keys, entry.otherKeys, 'in the keyring']]) {
+      assert.ok(keys[2], `the new key, ${where}`);
+      assert.ok(others?.[1]?.includes(extra), `and the merged one, ${where}`);
+    }
+  } finally { for (const v of s.all) v.lock(); }
 });

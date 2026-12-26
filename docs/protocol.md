@@ -95,8 +95,10 @@ always by the owner). `version` and `epoch` are whole numbers from 1 up to 2^53 
 A change of any kind is the next version of the device's current document, sent to the home node (that of the
 version it follows) with `?base=<sig of that document>`, and takes effect on the device only once the home node
 has accepted it; the device then copies it to the other nodes with `?copy=1`. A profile without nodes changes at
-once. The home node's 409 means it holds another document (another change won, or the device missed one): the
-device loads the home node's document. A 422 is a rule the document breaks. Devices write `home`, and `homeId`
+once, unless the device's document changed meanwhile. The home node's 409 means it holds another document
+(another change won, or the device missed one): the device loads the home node's document, and makes the change
+once more on top of it if it still fits there (a key replacement on its own is not made again).
+A 422 is a rule the document breaks. Devices write `home`, and `homeId`
 from the home node's `/v1/info`, down in the first change they make, and set `homeMoved` to the version that moves
 the home node. A node that answers 401 "Unknown account" (it lost its data, or went back to a backup) is given the
 account again (`PUT /v1/accounts/:acct`), and the request is made once more. Only the owner sets or changes
