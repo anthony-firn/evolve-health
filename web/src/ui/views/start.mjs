@@ -243,5 +243,5 @@ export function kitPage(app, query) {
       button('Print', () => print(), { kind: 'primary', iconName: 'printer' }),
       button('Copy sign-in link', () => copyText(link, 'Kit link copied. Store it somewhere private.'), { iconName: 'copy' }),
       button('Download', () => downloadBlob(new Blob([`Evolve Health Emergency Kit\n\nAccount ID: ${rec.acct}\nSecret Key: ${formatSecretKey(rec)}\nSync nodes: ${nodes.join(', ') || 'none'}\nSign-in link: ${link}\n\nKeep this private. Your passphrase is not included.\n`], { type: 'text/plain' }), 'evolve-health-emergency-kit.txt'), { iconName: 'download' }),
-      button(isNew ? 'I saved it, continue' : 'Done', () => go(!isNew ? '#/settings' : app.pendingInvite ? '#/accept' : '#/new/person?first=1'), { kind: isNew ? 'primary' : '' })));
+      button(isNew ? 'I saved it, continue' : 'Done', () => go(!isNew ? '#/settings' : app.pendingInvite ? '#/accept' : '#/new/person?self=1&first=1'), { kind: isNew ? 'primary' : '' })));
 }

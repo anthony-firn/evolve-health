@@ -1,6 +1,7 @@
 // Add and edit forms for records and profiles, generated from the field lists in health/model.mjs.
 import { h, icon, button, field, toast, pickFiles, readFileBytes, confirmDialog } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
+import { addOptions } from './home.mjs';
 import { KINDS, PROFILE_FIELDS, SENSITIVE, suggestSensitive, fmtSize, STALE_NOTICE } from '../../health/model.mjs';
 
 /** Asks before saving over a newer change to `rid` that this version could not read; true to go ahead. */
@@ -189,12 +190,14 @@ export async function profileForm(app, { kind: kindArg, space } = {}) {
       } catch (err) { error.textContent = err.message; }
     },
   },
-  first ? h('div.callout.ok', icon('check'), h('div', h('strong', 'Kit saved. Now add your first profile.'), h('p', 'Most people start with themselves. You can add family members and pets after.'))) : null,
+  first ? h('div.callout.ok', icon('check'), h('div', h('strong', 'Kit saved. Now add your first profile.'), h('p', 'Start with yourself, someone you care for, or a pet. You can add more later.'))) : null,
+  first ? addOptions(kind === 'pet' ? 'pet' : q.get('self') ? 'self' : 'person') : null,
   h('h1', space ? 'Edit details' : kind === 'pet' ? 'Add a pet' : q.get('self') ? 'Add yourself' : 'Add a person'),
   kind === 'person' && !space && !q.get('self') ? h('p.muted', 'For a child, a parent you help care for, or anyone whose records you keep. If they want their own vault, they can create one and invite you instead.') : null,
   h('div.form-grid', fields),
   error,
-  h('div.actions', button('Cancel', () => { appState.hold = false; history.back(); }), button(space ? 'Save' : 'Add', null, { kind: 'primary', type: 'submit', iconName: 'check' })));
+  // A new profile's Cancel goes home: going back could land on the Emergency Kit page again.
+  h('div.actions', button('Cancel', () => { appState.hold = false; if (space) history.back(); else go('#/'); }), button(space ? 'Save' : 'Add', null, { kind: 'primary', type: 'submit', iconName: 'check' })));
   fields[0]?.querySelector('input')?.setAttribute('autofocus', '');
   return space ? h('div.page-inner', form) : h('div.page.narrow', form);
 }

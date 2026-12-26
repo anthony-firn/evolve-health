@@ -98,6 +98,13 @@ def main():
             sign_up(rosa, 'Rosa', PASS_ROSA)
             shot(rosa, 'e2e-01-kit')
             rosa.click('text=I saved it, continue')
+            # the first profile can be her, someone she cares for or a pet; Cancel goes to the home screen
+            expect(rosa.locator('h1')).to_have_text('Add yourself')
+            expect(rosa.locator('.add-options button[aria-pressed=true]')).to_have_text('Me')
+            expect(rosa.locator('.add-options button:has-text("A pet")')).to_be_visible()
+            rosa.click('button:has-text("Cancel")')
+            rosa.wait_for_selector('.add-card')
+            rosa.click('.add-card button:has-text("Me")')
             rosa.fill('.form-grid input >> nth=0', 'Rosa Rivera')
             rosa.fill('input[type=date] >> nth=0', '1951-02-03')
             rosa.click('button:has-text("Add")')

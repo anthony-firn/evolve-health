@@ -17,6 +17,16 @@ export function profileLine(p, kind) {
   return [age && (/\d+$/.test(age) ? `${age} years old` : age), p.sex && p.sex[0].toUpperCase() + p.sex.slice(1)].filter(Boolean).join(' · ');
 }
 
+// The kinds of profile to add. On the first-profile screen, `current` marks the one whose form is shown.
+const ADD = [['self', 'Me', 'person?self=1', 'person'], ['person', 'Someone I care for', 'person', 'people'], ['pet', 'A pet', 'pet', 'paw']];
+export function addOptions(current) {
+  return h('div.add-options', current ? { role: 'group', 'aria-label': 'Who is this profile for?' } : {}, ADD.map(([id, label, path, ic]) => {
+    const b = button(label, () => go(`#/new/${path}${current ? `${path.includes('?') ? '&' : '?'}first=1` : ''}`), { iconName: ic });
+    if (current) b.setAttribute('aria-pressed', String(id === current));
+    return b;
+  }));
+}
+
 export async function view(app) {
   const vault = app.vault;
   const profiles = vault.profiles();
@@ -49,12 +59,7 @@ export async function view(app) {
             upcoming ? h('span.chip.info', `${upcoming} upcoming`) : null,
             !p.mine ? h('span.chip.shared', `Shared with you · ${ROLE_INFO[p.role]?.label || p.role}`) : null));
       }),
-      h('div.card.add-card',
-        h('strong', 'Add a profile'),
-        h('div.add-options',
-          button('Me', () => go('#/new/person?self=1'), { iconName: 'person' }),
-          button('Someone I care for', () => go('#/new/person'), { iconName: 'people' }),
-          button('A pet', () => go('#/new/pet'), { iconName: 'paw' })))),
+      h('div.card.add-card', h('strong', 'Add a profile'), addOptions())),
     !vault.nodesInUse().length && profiles.length ? h('div.callout.info', icon('cloud'), h('div',
       h('strong', 'Your records are only in this browser.'),
       h('p', 'Add a sync node to use them on your phone and computer, keep an encrypted copy if this device is lost, and invite caregivers. You can run your own node or use one someone you trust runs.'),

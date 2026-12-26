@@ -157,6 +157,7 @@ details.help summary { cursor: pointer; color: var(--brand); font-weight: 600; }
 .profile-card-head div { display: flex; flex-direction: column; min-width: 0; }
 .add-card { display: flex; flex-direction: column; gap: 12px; border-style: dashed; box-shadow: none; }
 .add-options { display: flex; flex-wrap: wrap; gap: 8px; }
+.add-options .btn[aria-pressed=true] { border-color: var(--brand); background: var(--brand-soft); color: var(--brand); }
 .avatar { display: inline-grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--brand-soft); color: var(--brand); font-weight: 700; }
 .avatar.pet { background: var(--warn-soft); color: var(--warn); }
 .avatar.big { width: 64px; height: 64px; font-size: 1.4rem; }
