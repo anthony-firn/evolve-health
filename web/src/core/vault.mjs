@@ -705,7 +705,10 @@ export class Vault {
     }
     const last = await this.db.getMeta(`relinked:${space.id}`);
     if (last && Date.now() - last < RELINK_DAY) throw new Error(`This profile’s home node was re-linked less than a day ago. ${ADD_AS_HOME}`);
-    await this.updateMembership(space, (doc) => ({ ...doc, homeId: id }));
+    await this.updateMembership(space, (doc) => {
+      if (homeOf(doc) !== url) throw new MembershipError('conflict'); // the id is that node's: not for another home
+      return { ...doc, homeId: id };
+    });
     await this.db.setMeta(`relinked:${space.id}`, Date.now());
     this.homeLost.delete(space.id);
   }
