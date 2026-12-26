@@ -678,6 +678,26 @@ def main():
                 assert at['inBar'] or (at['top'] >= at['below'] - 1 and at['bottom'] <= at['above'] + 1), at
             rosa.set_viewport_size({'width': 1200, 'height': 900})
 
+            # ---- two removals that did not hold are both offered, one after the other (sample household) ----
+            demo = page_of(ctx(), 'demo')
+            demo.goto(base)
+            demo.click('button:has-text("Explore with sample data")')
+            demo.wait_for_selector('.profile-card:has-text("Biscuit")', timeout=60000)
+            demo.evaluate("""() => import('./src/ui/main.mjs').then(async ({ app }) => {
+                const v = app.vault;
+                for (const r of v.requests()) await v.approveRequest(r.id);
+                for (const name of ['Rosa Rivera', 'Biscuit']) {
+                    const space = v.profiles().find((p) => p.name === name).space;
+                    v.undone = { space, accts: (await v.members(space)).filter((m) => !m.you).map((m) => m.acct) };
+                    v.emit('undone');
+                }
+            })""")
+            for name in ['Rosa Rivera', 'Biscuit']:
+                expect(demo.locator('dialog')).to_contain_text(f'can open {name} again')
+                demo.click('dialog button:has-text("Cancel")')
+            expect(demo.locator('dialog')).to_have_count(0)
+            demo.context.close()
+
             # ---- imports ----
             if args.fixtures:
                 fx = Path(args.fixtures)
