@@ -38,31 +38,100 @@ export const SENSITIVE = {
   hiv: 'HIV and STIs',
 };
 
-// Whole words only: every term ends at a word boundary, and a stem that may go on says so with \w*
-// ("hiv" must not match "Hives"). PrEP is matched by its capitals, so "bowel prep" is not HIV.
-const SENSITIVE_HINTS = {
-  mental: [/\b(depress(ion|ive|ed)|anxiety|bipolar|schizo\w*|ptsd|adhd|ocd|panic|psychiat\w*|psychotherap\w*|therap(y|ies|ist|ists)|counsel(l?ing|l?ors?)|sertraline|fluoxetine|escitalopram|bupropion|lithium|quetiapine|suicid\w*|eating disorders?)\b/i],
-  reproductive: [/\b(pregnan\w*|ivf|fertility|miscarriages?|abortions?|contracept\w*|birth control|iuds?|prenatal|obstetric\w*)\b/i],
-  sexual: [/\b(erectile|sildenafil|tadalafil|sexual\w*)\b/i],
-  substance: [/\b(alcohol use|opioid use|naloxone|buprenorphine|methadone|suboxone|rehab|(drug|alcohol|addiction) rehabilitation|addiction|substance (use|abuse|misuse))\b/i],
-  genetic: [/\b(genetic\w*|brca\w*|gene test\w*|23andme|ancestrydna|carrier screen\w*|huntington(['\u2019]?s)? (disease|chorea)|huntington['\u2019]s|apoe\w*|genomes?|dna test\w*)\b/i],
-  hiv: [/\b(hiv|truvada|descovy|chlamydia|gonorrhea|syphilis|herpes|hpv\w*|stds?|stis?|pre-exposure prophylaxis)\b/i, /\bPrEP\b/],
+// Words that suggest a record is about one of those categories. The person is only asked ("Mark it private" or
+// "Not private"), so a word that is sometimes about something else still belongs here: a needless question costs
+// one tap, a missed one can leave a private record preselectable in a share.
+// Each term is matched as a whole word, ignoring case, and may take trailing digits or a plural "s" ("HIV1",
+// "STIs"). A "*" at the end lets the word go on ("chlamydi*": chlamydia, chlamydial). A space between words also
+// matches a hyphen, a non-breaking space or several spaces ("substance use" matches "Substance-use"). A leading
+// "=" matches the case as written and is never taken out by NOT_SENSITIVE_TERMS ("=AIDS" is not "hearing aids").
+export const SENSITIVE_TERMS = {
+  mental: [
+    'depress*', 'antidepressant', 'anxiety', 'anxious', 'panic*', 'bipolar', 'schizo*', 'psychosis', 'psychotic',
+    'ptsd', 'post traumatic stress', 'posttraumatic stress', 'obsessive compulsive', 'ocd', 'adhd',
+    'eating disorder', 'anorexia nervosa', 'bulimi*', 'suicid*', 'self harm',
+    'psychiat*', 'psychotherap*', 'psychologist', 'therapy', 'therapies', 'therapist',
+    'counseled', 'counselled', 'counseling', 'counselling', 'counselor', 'counsellor',
+    'sertraline', 'zoloft', 'fluoxetine', 'prozac', 'escitalopram', 'lexapro', 'bupropion', 'wellbutrin',
+    'lithium', 'quetiapine', 'xanax', 'adderall', 'ketamine', 'esketamine', 'spravato',
+  ],
+  reproductive: [
+    'pregnan*', 'prenatal*', 'postpartum', 'obstetric*', 'miscarri*', 'abortion', 'mifepristone', 'misoprostol',
+    'plan b', 'morning after pill', 'contracept*', 'birth control', 'iud', 'ivf', 'in vitro fertili*', 'fertility', 'infertil*',
+  ],
+  sexual: [
+    'sexual*', 'erectile', 'sildenafil', 'viagra', 'tadalafil', 'cialis',
+    'hormone therapy', 'hormone replacement therapy', 'gender affirming', 'gender dysphoria', 'transgender',
+    'feminizing', 'feminising', 'masculinizing', 'masculinising',
+  ],
+  substance: [
+    'substance use', 'substance abuse', 'substance misuse', 'substance dependence', 'substance related', 'psychoactive substance',
+    'chemical dependen*', 'addict*', 'overdose*', 'detox*', 'rehab', 'drug rehabilitation', 'alcohol rehabilitation',
+    'alcohol use', 'alcohol abuse', 'alcohol dependence', 'alcoholism', 'alcoholics anonymous', 'narcotics anonymous',
+    'opioid use', 'opioid abuse', 'opioid dependence', 'opioid replacement therapy', 'opioid substitution therapy', 'opioid agonist therapy',
+    'naloxone', 'narcan', 'naltrexone', 'buprenorphine', 'suboxone', 'methadone',
+  ],
+  genetic: [
+    'genetic*', 'genomic*', 'genome*', 'gene test*', 'gene therap*', 'dna test*', 'brca*', 'apoe*', 'huntington*',
+    '23andme', 'ancestrydna', 'ancestry dna', 'carrier screen*',
+  ],
+  hiv: [
+    'hiv', 'human immunodeficiency virus', '=AIDS', 'prep', '=PrEP', 'pre exposure prophylaxis', 'post exposure prophylaxis',
+    'truvada', 'descovy', 'biktarvy', 'apretude', 'chlamydi*', 'gonorrh*', 'gonococc*', 'syphili*', 'herpes*', 'hpv*',
+    'std', 'sti', 'sexually transmitted', 'venereal',
+  ],
 };
-// Phrases with one of those words that are about something else; they are taken out before matching.
-const NOT_SENSITIVE = {
-  mental: /\b((physical|occupational|speech|respiratory|radiation|hormone|oxygen|iv|infusion|massage|vision|antibiotic|insulin|steroid|biologic|targeted|gene|light|laser|cpap|compression|wound|replacement|drug|medication) therap(y|ies|ist|ists)|(genetic|nutrition|nutritional|diet|dietary|lactation|cessation|financial) counsel\w*|(respiratory|st|marrow) depression|depressed (skull )?fracture|panic button|lithium (button )?batter(y|ies))\b/gi,
-  substance: /\b(cardiac|heart|pulmonary|lung|physical|stroke|knee|hip|shoulder|back|sports|injury) rehab\b/gi,
-  hiv: /\bherpes zoster\b/gi,
+// Phrases that hold one of a category's words and are clearly never about that category. They are taken out
+// before that category is matched, so any other word in the record still counts. Same notation.
+const NOT_SENSITIVE_TERMS = {
+  mental: [
+    ...['physical', 'occupational', 'speech', 'respiratory', 'radiation', 'oxygen', 'massage', 'vision', 'antibiotic', 'insulin',
+      'steroid', 'biologic', 'targeted', 'laser', 'cpap', 'compression', 'wound', 'iv', 'infusion', 'medication',
+      'replacement', 'hormone', 'gene'].map((w) => `${w} therap*`), // hormone, gene: suggested as sexual or genetic instead
+    'genetic counsel*', 'financial counsel*', 'respiratory depression', 'st depression', 'st segment depression', 'marrow depression',
+    'depressed skull fracture', 'depressed fracture', 'tongue depressor', 'panic button', 'lithium batter*', 'lithium button batter*', 'lithium ion',
+  ],
+  sexual: ['thyroid hormone'],
+  substance: ['cardiac', 'heart', 'pulmonary', 'lung', 'physical', 'stroke', 'knee', 'hip', 'shoulder', 'back', 'sports', 'injury'].map((w) => `${w} rehab`),
+  genetic: ['huntington hospital', 'huntington beach', 'huntington park', 'huntington memorial', 'huntington bank'],
+  hiv: [
+    'herpes zoster', 'bowel prep', 'colon prep', 'colonoscopy prep', 'surgery prep', 'surgical prep', 'pre op prep', 'preop prep',
+    'skin prep', 'meal prep', 'food prep', 'prep for', 'prep work',
+  ],
 };
 
-/** Suggest sensitivity labels from the words in a record (the person confirms them). */
-export function suggestSensitive(kind, data) {
-  const text = Object.values(data || {}).filter((v) => typeof v === 'string').join(' ');
-  return Object.entries(SENSITIVE_HINTS).filter(([k, res]) => {
-    const t = NOT_SENSITIVE[k] ? text.replace(NOT_SENSITIVE[k], ' ') : text;
-    return res.some((re) => re.test(t));
-  }).map(([k]) => k);
+const GAP = '[\\s\\u2010\\u2011-]+'; // \s includes the non-breaking space; U+2010 and U+2011 are hyphens
+const termSource = (term) => {
+  const stem = term.endsWith('*');
+  const words = term.replace(/^=|\*$/g, '').split(' ').map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return `${words.join(GAP)}${stem ? '\\w*' : '\\d*s?'}`;
+};
+const wordsRe = (terms, flags) => (terms.length ? new RegExp(`\\b(?:${terms.map(termSource).sort((a, b) => b.length - a.length).join('|')})\\b`, flags) : null);
+const HINTS = Object.fromEntries(Object.entries(SENSITIVE_TERMS).map(([k, terms]) => [k, {
+  words: wordsRe(terms.filter((t) => !t.startsWith('=')), 'gi'),
+  exact: wordsRe(terms.filter((t) => t.startsWith('=')), 'g'),
+  not: wordsRe(NOT_SENSITIVE_TERMS[k] || [], 'gi'),
+}]));
+const GAPS = new RegExp(GAP, 'g');
+const said = (m) => m[0].toLowerCase().replace(GAPS, ' ');
+
+/**
+ * The words in a record that suggest each private category, as { category: ['therapy', ...] } (lower case).
+ * Fields are joined with " | ", which no phrase crosses: "Herpes" in one field and "zoster" in the next is herpes.
+ */
+export function sensitiveMatches(kind, data) {
+  const text = Object.values(data || {}).filter((v) => typeof v === 'string').join(' | ');
+  const out = {};
+  for (const [k, { words, exact, not }] of Object.entries(HINTS)) {
+    const found = new Set([...(not ? text.replace(not, ' ') : text).matchAll(words)].map(said));
+    if (exact) for (const m of text.matchAll(exact)) found.add(said(m));
+    if (found.size) out[k] = [...found];
+  }
+  return out;
 }
+
+/** Suggest sensitivity labels from the words in a record (the person confirms them). */
+export const suggestSensitive = (kind, data) => Object.keys(sensitiveMatches(kind, data));
 
 const notes = { k: 'notes', label: 'Notes', type: 'textarea' };
 

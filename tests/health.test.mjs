@@ -7,7 +7,7 @@ import { readZip } from '../web/src/health/zip.mjs';
 import { parseXml } from '../web/src/health/xml.mjs';
 import { parseTranscript, highlights, followUpDate, transcriptText, fmtClock, HIGHLIGHT_LIMIT } from '../web/src/health/transcript.mjs';
 import { PRESETS, presetById, proposal } from '../web/src/health/presets.mjs';
-import { SENSITIVE, suggestSensitive, recordTitle, recordDate, readRecord } from '../web/src/health/model.mjs';
+import { SENSITIVE, SENSITIVE_TERMS, suggestSensitive, sensitiveMatches, recordTitle, recordDate, readRecord } from '../web/src/health/model.mjs';
 import { fromResources, toBundle } from '../web/src/health/fhir.mjs';
 import { fromCcda } from '../web/src/health/ccda.mjs';
 import { sealShare, openShare, shareUrl, parseShareUrl, shareCode, parseShareCode, cleanRecord, PinRequired } from '../web/src/share/package.mjs';
@@ -365,31 +365,82 @@ test('presets never preselect private records; sensitivity is suggested from wor
 
 test('private categories are suggested from whole words, not from parts of other words or phrases about something else', () => {
   assert.deepEqual(suggestSensitive('allergy', { substance: 'Penicillin', reaction: 'Hives', severity: 'moderate' }), [], 'hives is not HIV');
+  // Only what is clearly never about the category is left out: anything else asks, which costs one tap.
   const notPrivate = [
     'Hive', 'Hiving', 'Hivewell Pharmacy', 'Stdev', 'StDenis Clinic',
-    'Bowel prep', 'Colonoscopy prep', 'Prep for surgery', 'Meal prep', 'Herpes zoster', 'Herpes zoster vaccine',
+    'Bowel prep', 'Colonoscopy prep', 'Colon prep', 'Prep for surgery', 'Surgery prep', 'Meal prep', 'Food prep', 'Pre-op prep', 'Skin prep', 'Prep work',
+    'Herpes zoster', 'Herpes zoster vaccine', 'Shingles',
     'Physical therapy', 'Physical therapist', 'Occupational therapy', 'Speech therapy', 'Respiratory therapy', 'Radiation therapy',
-    'Hormone therapy', 'Oxygen therapy', 'IV therapy', 'Infusion therapy', 'Massage therapy', 'Vision therapy', 'Antibiotic therapy',
-    'Insulin therapy', 'Biologic therapy', 'Gene therapy', 'Therapeutic', 'Therapeutic range', 'Nutrition counseling', 'Dietary counseling', 'Lactation counseling',
-    'Smoking cessation counseling', 'Financial counselor', 'Depressed skull fracture', 'ST depression on ECG', 'Respiratory depression',
-    'Tongue depressor', 'CNS depressant', 'Panic button', 'Lithium battery', 'Swallowed a lithium button battery',
-    'Cardiac rehab', 'Cardiac rehabilitation', 'Pulmonary rehabilitation', 'Physical rehab', 'Stroke rehab', 'Knee rehab',
+    'Oxygen therapy', 'IV therapy', 'Infusion therapy', 'Massage therapy', 'Vision therapy', 'Antibiotic therapy', 'Insulin therapy', 'Biologic therapy',
+    'Thyroid hormone therapy', 'Nicotine replacement therapy', 'Therapeutic', 'Therapeutic range', 'Financial counselor', 'Legal counsel', 'Counsel (attorney)',
+    'Depressed skull fracture', 'ST depression on ECG', 'ST-segment depression', 'Respiratory depression', 'Bone marrow depression',
+    'Tongue depressor', 'Panic button', 'Lithium battery', 'Lithium-ion battery', 'Swallowed a lithium button battery',
+    'Cardiac rehab', 'Cardiac rehabilitation', 'Pulmonary rehab', 'Pulmonary rehabilitation', 'Physical rehab', 'Stroke rehab', 'Knee rehab',
     'Rehabilitation hospital', 'Unknown substance', 'Chemical substance', 'Substance P',
-    'Huntington Hospital', 'Huntington Beach Pharmacy', 'Huntington Park Clinic',
+    'Huntington Hospital', 'Huntington Beach Pharmacy', 'Huntington Park Clinic', 'Huntington Memorial Hospital', 'Huntington\u00a0Beach',
+    'Hearing aids', 'Walking aids', 'Aids digestion', 'Pep talk',
   ];
   for (const name of notPrivate) assert.deepEqual(suggestSensitive('condition', { name }), [], name);
   assert.deepEqual(suggestSensitive('visit', { type: 'Physical therapy', provider: 'Riverside Physical Therapist' }), []);
   const stillPrivate = {
-    hiv: ['HIV', 'HIV test', 'PrEP', 'Truvada', 'Herpes', 'Genital herpes', 'HPV vaccine', 'STD test', 'STIs', 'Chlamydia'],
-    mental: ['Therapy or counseling', 'Therapist', 'Talk therapy', 'Psychotherapy', 'Counseling', 'Depression', 'Feeling depressed', 'Panic attacks', 'Lithium'],
-    substance: ['Rehab', 'Drug rehab', 'Alcohol rehabilitation', 'Substance use disorder', 'Opioid use disorder'],
-    genetic: ['Huntington\u2019s disease', 'Huntington disease', 'BRCA1', 'APOE4', 'Genetic counseling', 'DNA testing'],
-    reproductive: ['Pregnancy', 'Contraceptive pill', 'Obstetrician'],
-    sexual: ['Sexually transmitted infection test'],
+    hiv: [
+      'HIV', 'HIV test', 'HIV1', 'HIV1+2 Ab', 'HIV1/2 Ag/Ab', 'HIV1 RNA', 'HIV-1 RNA viral load', 'HIVs', 'Human immunodeficiency virus', 'Human immunodeficiency virus infection', 'AIDS', 'HIV/AIDS',
+      'PrEP', 'prep', 'Prep', 'PREP', 'on prep', 'prep meds', 'PrEP for prevention', 'Pre-exposure prophylaxis', 'Post-exposure prophylaxis',
+      'Truvada', 'Descovy', 'Biktarvy', 'Apretude',
+      'Herpes', 'Genital herpes', 'Herpesvirus', 'Herpesviral infection', 'Chlamydia', 'Chlamydial infection', 'Gonorrhea', 'Gonorrhoea', 'Gonorrheal',
+      'Gonococcal infection', 'Syphilis', 'Syphilitic', 'HPV vaccine', 'STD test', 'STIs', 'Sexually transmitted infection',
+    ],
+    mental: [
+      'Therapy or counseling', 'Therapist', 'Talk therapy', 'Psychotherapy', 'Counseling', 'Counseled for grief', 'Counselled for grief',
+      'Depression', 'Depressions', 'Feeling depressed', 'Depressing thoughts', 'Postpartum depression', 'Panic attacks', 'Panicky', 'Lithium',
+      'Post-traumatic stress disorder', 'PTSD', 'Obsessive-compulsive disorder', 'Anorexia nervosa', 'Bulimia',
+      'Ketamine infusion therapy', 'Ketamine IV therapy', 'Light therapy', 'Bright light therapy',
+      'Zoloft', 'Prozac', 'Lexapro', 'Wellbutrin', 'Xanax', 'Adderall',
+    ],
+    substance: [
+      'Rehab', 'Drug rehab', 'Alcohol rehabilitation', 'Drug rehabilitation', 'Chemical dependency rehabilitation',
+      'Substance use disorder', 'Substance-use disorder', 'Substance\u00a0use disorder', 'Substance  use disorder', 'Substance dependence',
+      'Other psychoactive substance dependence, uncomplicated', 'Substance-related disorder', 'Opioid use disorder',
+      'Opioid replacement therapy', 'Opioid substitution therapy', 'Opioid agonist therapy', 'Opioid dependence', 'Alcohol dependence', 'Alcohol abuse',
+      'Narcan', 'Naloxone', 'Naltrexone', 'Suboxone', 'Buprenorphine', 'Methadone',
+    ],
+    genetic: [
+      'Huntington\u2019s disease', 'Huntington\u2018s disease', "Huntington's disease", 'Huntington\u00b4s disease', 'Huntington`s disease',
+      'Huntington disease', 'Huntington\u00a0disease', 'Huntington  disease', 'Huntingtons', 'Huntington gene positive', 'Huntington CAG repeat', 'Juvenile Huntington',
+      'BRCA1', 'APOE4', 'Genetic counseling', 'DNA testing', 'Gene therapy',
+    ],
+    reproductive: ['Pregnancy', 'Contraceptive pill', 'Obstetrician', 'Prenatally', 'Postpartum depression', 'Infertility', 'Plan B', 'Mifepristone', 'Misoprostol'],
+    sexual: [
+      'Sexually transmitted infection test', 'Hormone therapy', 'Gender-affirming hormone therapy', 'Feminizing hormone therapy', 'Masculinizing hormone therapy',
+      'Transgender', 'Viagra', 'Cialis',
+    ],
   };
   for (const [category, names] of Object.entries(stillPrivate)) for (const name of names) assert.ok(suggestSensitive('condition', { name }).includes(category), `${name} suggests ${category}`);
+  // Between the words of every phrase: a space, a non-breaking space, several spaces or a hyphen.
+  for (const [category, terms] of Object.entries(SENSITIVE_TERMS)) {
+    for (const term of terms.filter((t) => t.includes(' '))) {
+      for (const gap of ['\u00a0', '  ', '-', ' - ']) {
+        const name = term.replace(/^=|\*$/g, '').replaceAll(' ', gap);
+        assert.ok(suggestSensitive('condition', { name }).includes(category), `${JSON.stringify(name)} suggests ${category}`);
+      }
+    }
+  }
   assert.deepEqual(suggestSensitive('condition', { name: 'Physical therapy for anxiety' }), ['mental']);
   assert.deepEqual(suggestSensitive('condition', { name: 'Genetic counseling' }), ['genetic']);
+  // A phrase taken out for one category leaves the words for another, and other words in the record still count.
+  assert.deepEqual(suggestSensitive('medication', { name: 'Ketamine', reason: 'IV therapy' }), ['mental']);
+  assert.deepEqual(suggestSensitive('medication', { name: 'Ketamine', reason: 'Infusion therapy' }), ['mental']);
+  assert.deepEqual(suggestSensitive('medication', { name: 'Estradiol', reason: 'Hormone therapy' }), ['sexual']);
+  assert.deepEqual(suggestSensitive('medication', { name: 'Emtricitabine/tenofovir', reason: 'prep' }), ['hiv']);
+  assert.deepEqual(suggestSensitive('result', { test: 'HIV1/2 Ag/Ab, 4th gen', value: 'Nonreactive' }), ['hiv']);
+  assert.deepEqual(suggestSensitive('condition', { name: 'Herpes zoster', notes: 'also genital herpes history' }), ['hiv']);
+  assert.deepEqual(suggestSensitive('condition', { name: 'Respiratory depression', notes: 'after overdose' }), ['substance']);
+  assert.deepEqual(suggestSensitive('family', { relation: 'Father', condition: 'Huntington' }), ['genetic']);
+  assert.deepEqual(suggestSensitive('condition', { name: 'Huntington\u2019s disease', notes: 'seen at Huntington Hospital' }), ['genetic']);
+  assert.deepEqual(suggestSensitive('condition', { name: 'Genital herpes', notes: 'zoster vaccine given' }), ['hiv'], 'a phrase does not run across fields');
+  // The words that matched, so "Not private" can set aside those words and still ask about new ones.
+  assert.deepEqual(sensitiveMatches('condition', { name: 'Hand therapy', notes: 'Started Sertraline for depression' }), { mental: ['therapy', 'sertraline', 'depression'] });
+  assert.deepEqual(sensitiveMatches('condition', { name: 'Substance\u00a0use disorder' }), { substance: ['substance use'] });
 });
 
 test('imports skip records already in the profile', () => {
