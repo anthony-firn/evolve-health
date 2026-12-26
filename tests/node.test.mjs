@@ -256,6 +256,9 @@ test('nodes keep accounts\' signed ML-KEM keys and hybrid inbox messages, and sa
   const header = await v.client(url).request('GET', `/v1/accounts/${acct}/header`, { session: v.session });
   assert.deepEqual([header.kemPub, header.kemSig], [rec.kemPub, rec.kemSig], 'with the sealed keyring, so a new device notices a keyring that lost it');
 
+  // Lia's own background syncs (one is still due from unlocking) read her inbox and drop what they cannot open: held
+  // off, so none can take these messages before they are listed.
+  v.processInbox = async () => {};
   const post = (body) => fetch(`${url}/v1/accounts/${acct}/inbox`, { method: 'POST', body: JSON.stringify(body) });
   const k = b64url(new Uint8Array(1568));
   const e = b64url(new Uint8Array(32));
