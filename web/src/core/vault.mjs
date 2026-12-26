@@ -208,15 +208,29 @@ export class Vault {
     if (session.kemKeys.length) { await saveKeyring(session); session.migrated = true; } else await migrateKeyring(session);
   }
 
-  /** New device: fetch the sealed keyring with the Emergency Kit, then unlock it with the passphrase. */
-  async signInWithKit({ acct, secretKey, nodes }, passphrase) {
+  /**
+   * New device: fetch the sealed keyring with the Emergency Kit, then unlock it with the passphrase. Every node the
+   * Kit lists is asked at once (one that has not answered within `wait` ms is passed over), and the newest keyring
+   * is opened first, so a node that kept an older one (it was away when membership changed) does not win over one
+   * holding the current pins. A node cannot make a keyring look newer: its version is sealed with it (headerAad).
+   * A keyring the passphrase does not open ends it there; an older one is not tried instead.
+   */
+  async signInWithKit({ acct, secretKey, nodes }, passphrase, { wait = 15000 } = {}) {
     if (!nodes.length) throw new Error('Add the address of a node that holds this account');
     const token = await nodeAuthToken(fromB64url(secretKey), acct);
-    let lastError;
-    for (const url of nodes) {
+    const answers = await Promise.allSettled(nodes.map(async (url) => {
+      const node = new NodeClient(normalizeNodeUrl(url));
+      let timer;
+      const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new NodeError(0, `Could not reach ${nodeLabel(node.url)}`)), wait); });
+      const h = await Promise.race([node.request('GET', `/v1/accounts/${acct}/header`, { bearer: token }), late]).finally(() => clearTimeout(timer));
+      if (await accountIdFor(fromB64url(h.signPub)) !== acct) throw new Error('Node returned a different account');
+      return h;
+    }));
+    const version = (h) => (Number.isSafeInteger(h.header?.version) ? h.header.version : -1);
+    const found = answers.filter((a) => a.status === 'fulfilled').map((a) => a.value).sort((x, y) => version(y) - version(x)); // ties: Kit order
+    let lastError = answers.filter((a) => a.status === 'rejected').pop()?.reason;
+    for (const h of found) {
       try {
-        const h = await new NodeClient(normalizeNodeUrl(url)).request('GET', `/v1/accounts/${acct}/header`, { bearer: token });
-        if (await accountIdFor(fromB64url(h.signPub)) !== acct) throw new Error('Node returned a different account');
         const record = { acct, signPub: h.signPub, boxPub: h.boxPub, kdf: h.kdf, header: h.header, secretKey, label: '', createdAt: Date.now() };
         // The key the node publishes for this account, so a keyring that lost it is noticed (see readyKem).
         if (await validKem(acct, h.signPub, h.kemPub, h.kemSig)) Object.assign(record, { kemPub: h.kemPub, kemSig: h.kemSig });

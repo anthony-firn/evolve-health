@@ -2393,6 +2393,70 @@ test('every way a device gets a profile, across home changes and home node state
   assert.deepEqual(failures, []);
 });
 
+test('Emergency Kit sign-in opens the newest keyring the Kit nodes hold: a node that was away when a helper was removed cannot hand them back', async () => {
+  const [A, B] = [await restartableNode(), await restartableNode()];
+  const vaults = [];
+  try {
+    const owner = await account('Lia'); vaults.push(owner);
+    quiet(owner);
+    await owner.addNode(B.url); // the home node
+    await owner.addNode(A.url);
+    const profile = await owner.createProfile({ kind: 'person', name: 'Lia' });
+    await sync(owner);
+    const helper = await invite(owner, profile, 'Hal'); vaults.push(helper);
+    await owner.syncAll(); // both nodes hold the keyring and the document that list the helper
+    await B.down();
+    await owner.addNode(A.url, { home: true }); // while B is away, A becomes the home node
+    await owner.removeMember(profile, helper.session.acct);
+    await owner.syncAll();
+    const current = profile.membership;
+    assert.equal(homeOf(current), A.url);
+    assert.ok(!memberOf(current, helper.session.acct));
+    assert.equal(owner.keyring.spaces[profile.id].version, current.version, 'pinned in the keyring A holds');
+    const rec = owner.session.record;
+    owner.lock();
+    await B.up(); // back, with the keyring and document from before
+
+    const laptop = await Vault.open({ memory: true }); vaults.push(laptop);
+    quiet(laptop);
+    await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', rec, [B.url, A.url])), passphraseOf('Lia'));
+    quiet(laptop);
+    assert.equal(laptop.keyring.spaces[profile.id].version, current.version, 'the pins of the newer keyring, from A');
+    reach(laptop, [B.url]);
+    await laptop.syncAll();
+    assert.equal(laptop.space(profile.id), null, 'the older document B holds, which lists the helper, is refused');
+    reach(laptop, null);
+    await syncTwice(laptop);
+    const doc = laptop.space(profile.id)?.membership;
+    assert.equal(doc?.version, current.version, 'A\u2019s document');
+    assert.ok(!memberOf(doc, helper.session.acct));
+    assert.equal(doc.grants[helper.session.acct], undefined, 'the helper gets no grant');
+  } finally {
+    for (const v of vaults) v.lock();
+    for (const n of [A, B]) await n.close();
+  }
+});
+
+test('Emergency Kit sign-in passes over a node in the Kit that never answers', { timeout: 10000 }, async () => {
+  const phone = await account('Mai');
+  await phone.addNode(url);
+  await sync(phone);
+  const hung = http.createServer(() => {});
+  await new Promise((r) => hung.listen(0, '127.0.0.1', r));
+  try {
+    const laptop = await Vault.open({ memory: true });
+    const started = Date.now();
+    await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [`http://127.0.0.1:${hung.address().port}`, url])), passphraseOf('Mai'), { wait: 300 });
+    assert.ok(Date.now() - started < 5000);
+    assert.equal(laptop.session.acct, phone.session.acct);
+    laptop.lock();
+  } finally {
+    phone.lock();
+    hung.closeAllConnections();
+    hung.close();
+  }
+});
+
 /**
  * The owner's phone and laptop, on a profile whose home node is `url`, with a manager and two contributors (helper,
  * other). Nothing syncs by itself (quiet), so each test decides what lands where, and when.

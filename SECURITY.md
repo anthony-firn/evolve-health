@@ -90,10 +90,14 @@ Locking drops it; text copies are released, not zeroed.
   and clients cannot tell it from real history. The window ends at the clock reading of whoever changed
   their access; records they wrote dated up to 10 minutes ahead can move that reading, and so the end of
   their window, up to 10 minutes later. Nodes cannot read the dates and do not apply this check.
-- Pins travel in the sealed keyring, which the node stores. A node that keeps an older keyring together
-  with an older membership document can hand them to a new device signing in with the Emergency Kit: that
-  device then trusts the older membership, for example one that still lists a removed helper, and seals
-  new records with a key that helper holds, until it syncs with a node that has the newer document.
+- Pins travel in the sealed keyring, which the nodes store. A new device signing in with the Emergency Kit
+  asks every node the Kit lists and opens the newest keyring they hold (its version is sealed with it, so a
+  node cannot make an older one look newer), so it gets the current pins only when at least one of those
+  nodes answers with the current keyring. When none does, a node that keeps an older keyring together with
+  an older membership document can hand them to that device: it then trusts the older membership, for
+  example one that still lists a removed helper, and seals new records with a key that helper holds, until
+  it syncs with a node that has the newer document. Any node in the Kit can stop that sign-in by sending a
+  keyring that does not open under a higher version; the app then says the passphrase is wrong.
   Keyrings saved before membership pinning pin only each profile's owner until a node confirms its
   document. Viewers listed before write windows existed are limited to the document's last change.
 - Record fields are checked on each device before a record is used. A record that holds an object or a

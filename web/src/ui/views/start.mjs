@@ -164,12 +164,14 @@ function signInView() {
   const node = h('input', { type: 'url', placeholder: 'https://node.example.org' });
   const pass = h('input', { type: 'password', autocomplete: 'current-password', required: true });
   const error = h('p.error', { role: 'alert' });
+  let kitNodes = []; // every node the Kit lists: all are asked (the field shows the first)
   const fill = (text) => {
     try {
       const k = parseKit(text);
       acct.value = k.acct;
       secret.value = formatSecretKey({ secretKey: k.secretKey });
       node.value = k.nodes[0] || '';
+      kitNodes = k.nodes;
       kit.value = '';
       pass.focus();
     } catch { /* typed manually */ }
@@ -189,7 +191,7 @@ function signInView() {
       e.preventDefault();
       error.textContent = '';
       try {
-        const k = { acct: acct.value.trim(), secretKey: b64url(parseSecretKey(secret.value)), nodes: node.value ? [node.value.trim()] : [] };
+        const k = { acct: acct.value.trim(), secretKey: b64url(parseSecretKey(secret.value)), nodes: node.value ? [...new Set([node.value.trim(), ...kitNodes])] : [] };
         form.querySelector('button[type=submit]').disabled = true;
         if (backupFile) {
           await app.vault.restoreBackup(JSON.parse(await backupFile.text()), k.secretKey, pass.value);

@@ -20,6 +20,10 @@ header            { version, c: AES-GCM(AMK, keyring JSON, aad = "evolve-health/
 nodeAuth          HKDF-SHA-256(secretKey, info = "evolve-health/v1/node-auth|" + acct); nodes store SHA-256(nodeAuth)
 ```
 
+Signing in with the Emergency Kit, a new device asks every node the Kit lists for `header` (one that does not
+answer within 15 seconds is passed over) and opens the highest version first, which a node cannot raise (it is in
+the associated data); a header the passphrase does not open ends the sign-in, and no older one is tried.
+
 The keyring holds the private keys (PKCS#8), the profile keys by epoch, node addresses, open invites,
 pending acceptances and preferences. Concurrent keyring edits from two devices are merged as a union. A
 profile key is never replaced: where the two hold different keys for one epoch, the merging device's stays
