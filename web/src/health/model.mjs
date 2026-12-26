@@ -77,7 +77,7 @@ export const SENSITIVE_TERMS = {
   ],
   hiv: [
     'hiv', 'human immunodeficiency virus', '=AIDS', 'prep', '=PrEP', 'pre exposure prophylaxis', 'post exposure prophylaxis',
-    'truvada', 'descovy', 'biktarvy', 'apretude', 'chlamydi*', 'gonorrh*', 'gonococc*', 'syphili*', 'herpes*', 'hpv*',
+    'truvada', 'descovy', 'biktarvy', 'apretude', 'emtricitabine', 'tenofovir', 'cabotegravir', 'chlamydi*', 'gonorrh*', 'gonococc*', 'syphili*', 'herpes*', 'hpv*',
     'std', 'sti', 'sexually transmitted', 'venereal',
   ],
 };
@@ -96,7 +96,7 @@ const NOT_SENSITIVE_TERMS = {
   genetic: ['huntington hospital', 'huntington beach', 'huntington park', 'huntington memorial', 'huntington bank'],
   hiv: [
     'herpes zoster', 'bowel prep', 'colon prep', 'colonoscopy prep', 'surgery prep', 'surgical prep', 'pre op prep', 'preop prep',
-    'skin prep', 'meal prep', 'food prep', 'prep for', 'prep work',
+    'skin prep', 'meal prep', 'food prep', 'prep for surgery', 'prep for colonoscopy', 'prep for a colonoscopy', 'prep work',
   ],
 };
 

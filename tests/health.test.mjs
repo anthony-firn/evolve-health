@@ -443,6 +443,13 @@ test('private categories are suggested from whole words, not from parts of other
   assert.deepEqual(sensitiveMatches('condition', { name: 'Substance\u00a0use disorder' }), { substance: ['substance use'] });
 });
 
+test('"prep" asks, apart from a procedure\'s prep; HIV medicines ask by name', () => {
+  for (const name of ['on prep for 2 years', 'Prep for 2 years', 'PREP for 2 years', 'taking prep for safety', 'PrEP for 2 years', 'Emtricitabine', 'Tenofovir', 'Cabotegravir',
+    'emtricitabine 200 MG / tenofovir disoproxil fumarate 300 MG Oral Tablet']) assert.deepEqual(suggestSensitive('condition', { name }), ['hiv'], name);
+  assert.deepEqual(suggestSensitive('medication', { name: 'Emtricitabine/tenofovir', reason: 'prep for prevention' }), ['hiv']);
+  for (const name of ['Prep for surgery', 'Prep for colonoscopy', 'Prep for a colonoscopy', 'Bowel prep for colonoscopy']) assert.deepEqual(suggestSensitive('condition', { name }), [], name);
+});
+
 test('a recorded appointment asks about a private topic once, and an edit only about new words', () => {
   const saved = { type: 'Therapy or counseling', provider: 'Dr. Ames' };
   assert.deepEqual(unaskedSensitive('visit', saved), ['mental']);
