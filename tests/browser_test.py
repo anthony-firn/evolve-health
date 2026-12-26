@@ -403,6 +403,7 @@ def main():
             record_therapy()
             rosa.keyboard.press('Escape')
             expect(rosa.locator('.recorder .callout.warn')).to_contain_text('The recording was not saved')
+            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('It is discarded when Evolve Health locks, so download it or try again before then.')
             assert visits() == before, 'a recording was saved after its question was closed'
             with rosa.expect_download() as download:
                 rosa.click('button:has-text("Download the recording")')

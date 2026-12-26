@@ -142,7 +142,8 @@ export async function recorder(app, space, rid) {
       }
       if (!open()) { appState.recording = false; return; } // locked while it was encrypting: no question over the lock screen
       const name = recordingName(audio.type);
-      const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message))),
+      const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message),
+        h('p', 'It is discarded when Evolve Health locks, so download it or try again before then.'))),
         h('div.actions', button('Download the recording', () => downloadBlob(new Blob([audio.bytes], { type: audio.type }), name)), button('Try again', store, { kind: 'primary' })));
       const store = async () => {
         appState.recording = 'saving'; // auto-lock waits longer while it asks, and its questions say a lock discards the audio
