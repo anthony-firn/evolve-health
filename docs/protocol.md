@@ -26,7 +26,8 @@ profile key is never replaced: where the two hold different keys for one epoch, 
 in use and the other is kept in the entry's `otherKeys: { epoch: [key] }`, used only to open records sealed
 with it. Requests and invites decided on one device (approved, declined, cancelled, or dropped because another
 device decided first) are listed in `decided: { id: until }`, which a merge applies to both sides, so neither
-comes back; an invite's entry lasts until the invite expires, a request's for a year, at most 1,000 entries.
+comes back, nor a request made with a decided invite; an invite's entry lasts until the invite expires, a
+request's for a year, at most 1,000 entries.
 A request records the membership version it came in on (`v`); approving it is refused when the document lists
 the person as added, or removed, after that version.
 
@@ -92,8 +93,8 @@ every key rotation, kept by every other change, and never for a later epoch than
 before `keyCheck` keeps it through its own rotation, where it then names an earlier epoch and says nothing.)
 `home` names the profile's home node and must be one of `nodes`; without it, the home node is the lowest node
 address in `nodes`. A version whose home node, `homeId` (once set) or `homeMoved` differs from the previous
-version's, or that drops `home`, must be signed by the owner, and must raise `homeMoved` (when either version has
-`home`).
+version's, or that drops `home`, must be signed by the owner, and must raise `homeMoved` when it has `home` itself
+(dropping `home`, as removing the last node does, need not).
 A first-seen document must be signed by the owner or by a manager holding an owner certificate (version 1
 always by the owner). `version` and `epoch` are whole numbers from 1 up to 2^53 - 1.
 

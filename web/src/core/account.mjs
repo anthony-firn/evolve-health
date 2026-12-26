@@ -197,7 +197,7 @@ export function mergeKeyrings(a, b) {
   if (Object.keys(decided).length) out.decided = decided; else delete out.decided;
   out.invites = Object.fromEntries(Object.entries({ ...other.invites, ...out.invites }).filter(([id]) => !decided[id]));
   const pending = new Map([...(other.pending || []), ...(out.pending || [])].map((p) => [p.space, p]));
-  out.requests = [...new Map([...(other.requests || []), ...(out.requests || [])].map((r) => [r.id, r])).values()].filter((r) => !decided[r.id]);
+  out.requests = [...new Map([...(other.requests || []), ...(out.requests || [])].map((r) => [r.id, r])).values()].filter((r) => !decided[r.id] && !decided[r.invite]);
   out.pending = [...pending.values()].filter((p) => !out.spaces[p.space]);
   out.nodes = [...new Set([...(out.nodes || []), ...(other.nodes || [])])];
   const kems = new Map([...(other.kems || []), ...(out.kems || [])].map((k) => [k.pub, k]));

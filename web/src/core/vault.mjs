@@ -810,7 +810,7 @@ export class Vault {
    */
   async applyMembership(space, doc) {
     const me = memberOf(doc, this.session.acct);
-    if (!me) return this.lostAccess(space, doc);
+    if (!me) return this.lostAccess(space);
     const granted = await this.openMyGrant(doc);
     // The entry as it is after each wait: opening the grant, or a sync while the keys are taken, may put a merged
     // keyring in place, with its own entry.
@@ -846,10 +846,10 @@ export class Vault {
     }
   }
 
-  async lostAccess(space, doc) {
+  /** Removed from the profile: it leaves this device, with everything stored for it (its document too). */
+  async lostAccess(space) {
     const entry = this.keyring.spaces[space.id];
     if (entry) Object.assign(entry, { removed: true, removedAt: Date.now(), removedNote: 'Access was removed by the owner' });
-    if (doc) await this.db.setMeta(`membership:${space.id}`, doc);
     this.spaces.delete(space.id);
     await this.db.deleteSpace(space.id);
     await this.persistKeyring();
@@ -883,7 +883,7 @@ export class Vault {
    * True when `signed`, a change on top of `base`, is to be used now: the profile is still on this device, which
    * still holds `base` (or `signed` itself). The home node took it, and while it was copied to the other nodes (each
    * may take its time) a sync can have loaded another document, which stays (see overtaken), or the profile can have
-   * left this device (lostAccess, which keeps the document that ended its access).
+   * left this device (lostAccess, which erased what was stored for it: nothing is written back).
    */
   stillOn(space, base, signed) {
     return this.spaces.get(space.id) === space && (space.membership === base || space.membership.sig === signed.sig);
@@ -1200,7 +1200,11 @@ export class Vault {
 
   async cancelInvite(id) { this.forgetDecided([], [id]); await this.persistKeyring(); }
 
-  /** Requests and invites decided here: gone from this keyring, and from any merged with it later (keepDecided). */
+  /**
+   * Requests and invites decided here: gone from this keyring, and from any merged with it later (keepDecided). Other
+   * replies to an invite decided this way (someone else had the link) go with it; a declined request leaves its
+   * invite open.
+   */
   forgetDecided(requestIds, inviteIds) {
     const k = this.keyring, now = Date.now();
     const gone = Object.fromEntries([
@@ -1208,7 +1212,7 @@ export class Vault {
       ...inviteIds.map((id) => [id, k.invites[id]?.expiresAt ?? now + INVITE_DAYS * 86400000]),
     ]);
     for (const id of inviteIds) delete k.invites[id];
-    k.requests = (k.requests || []).filter((r) => !requestIds.includes(r.id));
+    k.requests = (k.requests || []).filter((r) => !requestIds.includes(r.id) && !inviteIds.includes(r.invite));
     const decided = keepDecided(k.decided, gone);
     if (Object.keys(decided).length) k.decided = decided; else delete k.decided;
   }
@@ -1319,10 +1323,10 @@ export class Vault {
     if (kem) Object.assign(member, kem);
     await this.updateMembership(space, async (doc) => { // all from `doc`, the document it changes (see onLatest)
       // Since the request came in, another device approved them, or approved and removed them: that decision stays.
-      // (Added by an app that does not say when: since this approval started.)
       const m = memberOf(doc, req.acct);
-      const added = m && (m.addedIn !== undefined ? m.addedIn > since : doc.version > from);
-      if (added || doc.former?.some((f) => f.acct === req.acct && f.removedIn > since)) throw new MembershipError('decided');
+      if (m?.addedIn > since || doc.former?.some((f) => f.acct === req.acct && f.removedIn > since)) throw new MembershipError('decided');
+      // Listed meanwhile by an app that does not say when: perhaps as they already were, so try again (as for a member).
+      if (m && m.addedIn === undefined && doc.version > from) throw new MembershipError('conflict');
       needKey(space, doc);
       const before = doc.former?.find((m) => m.acct === req.acct);
       if (member.role === 'viewer') member.writeUntil = before ? before.writeUntil ?? before.removed : 0;

@@ -3100,3 +3100,48 @@ for (const [what, answer, named] of [
     });
   });
 }
+
+test('a request made with an invite that was decided goes with it: someone else\u2019s reply to an approved or cancelled invite', async () => {
+  const s = await ownerTwoDevices('Sam');
+  try {
+    const requests = [];
+    for (const label of ['Approved', 'Cancelled']) {
+      const { code } = await s.phone.createInvite(s.profile, { role: 'contributor', label });
+      for (const name of [`${label} A`, `${label} B`]) { // both used the link
+        const v = await account(name);
+        s.all.push(v);
+        await v.acceptInvite(code);
+      }
+      await s.phone.syncAll();
+      requests.push(s.phone.requests().filter((r) => r.label === label));
+    }
+    const [approved, cancelled] = requests;
+    assert.equal(approved.length + cancelled.length, 4);
+    await s.phone.syncAll();
+    await s.laptop.mergeRemoteKeyring(s.laptop.client(url));
+    const { decided: _, ...before } = structuredClone(s.laptop.keyring); // still holds all four
+    await s.phone.approveRequest(approved[0].id);
+    await s.phone.cancelInvite(cancelled[0].invite);
+    assert.deepEqual(s.phone.requests(), [], 'the other reply to the approved invite, and both to the cancelled one');
+    for (const merged of [mergeKeyrings(s.phone.keyring, before), mergeKeyrings(before, s.phone.keyring)]) assert.deepEqual(merged.requests, []);
+  } finally { for (const v of s.all) v.lock(); }
+});
+
+test('an approval made while another device lists the person without saying when is refused as a conflict, and the request stays', async () => {
+  const s = await ownerTwoDevices('Tad');
+  try {
+    const { req } = await requestOnBoth(s, 'Una');
+    const { gate, release } = gated();
+    const begun = holdNext(crypto.subtle, 'encrypt', gate); // in the laptop's change, after it copied the document
+    const approving = s.laptop.approveRequest(req.id);
+    await begun;
+    // As an app from before `addedIn` lists someone.
+    await s.phone.updateMembership(s.profile, (doc) => ({ ...doc, members: [...doc.members, { acct: req.acct, role: 'viewer', signPub: req.signPub, boxPub: req.boxPub, since: Date.now(), writeUntil: 0 }] }));
+    await sync(s.laptop);
+    release();
+    await assert.rejects(approving, (err) => err instanceof MembershipError && err.reason === 'conflict');
+    assert.ok(s.laptop.requests().some((r) => r.id === req.id), 'still waiting for approval');
+    await s.laptop.approveRequest(req.id); // tried again, as the message says
+    assert.equal(memberOf(s.onLaptop.membership, req.acct)?.role, 'contributor');
+  } finally { for (const v of s.all) v.lock(); }
+});
