@@ -241,7 +241,7 @@ function highlightActions(space, r, x) {
   const out = [];
   if (x.type === 'medication') out.push(button('Add medicine', () => newRecord(space, 'medication', { notes: `From appointment on ${fmtDate(r.data.date)}: \u201c${x.text}\u201d`, prescriber: r.data.provider }), { small: true, iconName: 'pill' }));
   if (x.type === 'followup') {
-    const date = followUpDate(x.text, new Date(r.data.date || Date.now()));
+    const date = followUpDate(x.text, r.data.date || new Date());
     if (date) out.push(button(`Follow up ${fmtDate(date)}`, async () => { const d = structuredClone(space.get(r.rid).data); d.followUp = date; await saveVisit(space, d, r.rid, 'Follow-up date set'); }, { small: true, iconName: 'calendar' }));
   }
   out.push(button(['instruction', 'warning'].includes(x.type) ? 'Add to instructions' : 'Add to summary', append(['instruction', 'warning'].includes(x.type) ? 'instructions' : 'summary'), { small: true, iconName: 'plus' }));

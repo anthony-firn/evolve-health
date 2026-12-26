@@ -3,6 +3,7 @@
 // symptoms a person describes).
 // This is pattern matching, not medical advice or AI: every highlight links back to the moment in
 // the recording so the person can listen to exactly what was said.
+import { localDay } from './model.mjs';
 
 const clock = (t) => {
   const parts = t.replace(',', '.').split(':').map(Number);
@@ -184,17 +185,20 @@ export function highlights(segments, limit = HIGHLIGHT_LIMIT) {
   return out;
 }
 
-/** A follow-up interval mentioned in a sentence, as a date from `from` (YYYY-MM-DD), if any. */
+/**
+ * A follow-up interval mentioned in a sentence, as the day (YYYY-MM-DD) it comes to after `from` where the person is,
+ * if any. A date without a time ("2026-12-20") is that day, not midnight UTC.
+ */
 export function followUpDate(text, from = new Date()) {
   const words = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, eight: 8, ten: 10, twelve: 12 };
   const m = /\b(\d+|a|an|one|two|three|four|five|six|eight|ten|twelve)\s+(day|week|month|year)s?\b/i.exec(text);
   if (!m) return '';
   const n = Number(m[1]) || words[m[1].toLowerCase()];
-  const d = new Date(from);
+  const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(from) ? `${from}T00:00` : from);
   const unit = m[2].toLowerCase();
   if (unit === 'day') d.setDate(d.getDate() + n);
   if (unit === 'week') d.setDate(d.getDate() + 7 * n);
   if (unit === 'month') d.setMonth(d.getMonth() + n);
   if (unit === 'year') d.setFullYear(d.getFullYear() + n);
-  return d.toISOString().slice(0, 10);
+  return localDay(d);
 }

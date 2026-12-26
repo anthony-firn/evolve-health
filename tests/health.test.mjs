@@ -261,7 +261,7 @@ test('transcripts: VTT, SRT, Whisper JSON and plain text; highlights and follow-
   const hl = highlights(vtt);
   assert.deepEqual(hl.map((x) => x.type), ['medication', 'followup']);
   assert.equal(highlights(parseTranscript('If the swelling gets worse, go to the ER.'))[0].type, 'warning');
-  assert.equal(followUpDate('see you in 2 weeks', new Date('2026-01-01T12:00:00Z')), '2026-01-15');
+  assert.equal(followUpDate('see you in 2 weeks', new Date(2026, 0, 1, 12)), '2026-01-15');
   assert.equal(followUpDate('nothing here'), '');
 });
 
