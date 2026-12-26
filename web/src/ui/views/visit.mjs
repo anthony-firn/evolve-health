@@ -121,6 +121,7 @@ export async function recorder(app, space, rid) {
       // A lock at any point before the recording is written (the profile object could still write) writes nothing.
       const session = appState.vault.session;
       const open = () => appState.vault.session === session;
+      const here = location.hash; // the recording's page, even if it is left while the recording is finished
       let audio;
       try { audio = await rec.stop(); } catch (err) {
         appState.recording = false;
@@ -129,7 +130,6 @@ export async function recorder(app, space, rid) {
       }
       if (!open()) { appState.recording = false; return; } // locked while it was encrypting: no question over the lock screen
       const name = recordingName(audio.type);
-      const here = location.hash;
       const notSaved = (message) => fill(root, h('div.callout.warn', icon('alert'), h('div', h('strong', 'The recording was not saved'), h('p', message))),
         h('div.actions', button('Download the recording', () => downloadBlob(new Blob([audio.bytes], { type: audio.type }), name)), button('Try again', store, { kind: 'primary' })));
       const store = async () => {

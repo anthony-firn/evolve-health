@@ -333,6 +333,24 @@ def main():
             expect(rosa.locator('dialog')).to_have_count(0)
             unlock_rosa()
             assert visits() == before, 'a recording was saved after auto-lock closed its question'
+            # leaving the page while it is encrypting still brings the recording back to its page if it is not saved
+            rosa.goto(profile_url + '/record')
+            rosa.select_option('.form-grid select', 'Therapy or counseling')
+            rosa.check('.consent input[type=checkbox]')
+            rosa.click('button:has-text("Start recording")')
+            rosa.wait_for_selector('text=Mark a moment')
+            rosa.wait_for_timeout(1200)
+            rosa.evaluate("""(hash) => {
+                const stop = MediaRecorder.prototype.stop;
+                MediaRecorder.prototype.stop = function () { MediaRecorder.prototype.stop = stop; location.hash = hash; return stop.call(this); };
+            }""", f'#/p/{pid}')
+            rosa.click('button:has-text("Stop and save")')
+            expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            rosa.keyboard.press('Escape')
+            expect(rosa.locator('.recorder .callout.warn')).to_contain_text('The recording was not saved')
+            assert rosa.url == profile_url + '/record', rosa.url
+            assert visits() == before, 'a recording was saved after its question was closed'
+            rosa.goto(profile_url)
             # Escape saves nothing and keeps the audio: download it, or try again
             record_therapy()
             rosa.keyboard.press('Escape')
