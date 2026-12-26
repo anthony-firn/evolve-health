@@ -185,6 +185,9 @@ def main():
             rosa.fill('.importer textarea', json.dumps({'resourceType': 'Bundle', 'type': 'collection', 'entry': [
                 {'resource': {'resourceType': 'Condition', 'code': {'text': 'Generalized anxiety disorder'}}},
                 {'resource': {'resourceType': 'Condition', 'code': {'text': 'Chlamydial infection'}}}]}))
+            # a background sync while text is in the box does not redraw the page and empty it
+            rosa.evaluate("import('./src/ui/main.mjs').then(({ app }) => { app.vault.emit('sync'); return new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); })")
+            expect(rosa.locator('.importer textarea')).not_to_have_value('')
             rosa.click('button:has-text("Read pasted text")')
             rosa.wait_for_selector('text=Review the import')
             expect(rosa.locator('.importer li:has-text("Generalized anxiety") label.check.small')).to_contain_text('Mark it private: Mental health')
