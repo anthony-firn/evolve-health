@@ -59,7 +59,7 @@ export async function render({ keepScroll = false } = {}) {
       if (!space) node = h('div.page', h('h1', 'That profile is not available'), h('p', 'It may have been removed, or your access ended.'), button('Back to profiles', () => go('#/'), { kind: 'primary' }));
       else {
         const [, , section = 'overview', arg, arg2] = parts;
-        const framed = (active, content) => v.profile.shell(app, space, active, content, query);
+        const framed = (active, content) => v.profile.shell(app, space, active, content);
         if (section === 'new') node = framed(arg, await v.forms.recordForm(app, space, arg, null));
         else if (section === 'edit' && arg === 'profile') node = framed('about', await v.forms.profileForm(app, { space }));
         else if (section === 'edit') node = framed(space.get(arg)?.kind, await v.forms.recordForm(app, space, null, arg));
@@ -67,7 +67,7 @@ export async function render({ keepScroll = false } = {}) {
         else if (section === 'record') node = framed('visit', await v.visit.recorder(app, space, arg));
         else if (section === 'access') node = framed('access', await v.access.view(app, space));
         else if (section === 'import') node = framed('import', await v.importer.view(app, space));
-        else node = await v.profile.view(app, space, section, arg, arg2, query);
+        else node = await v.profile.view(app, space, section, arg, arg2);
       }
     } else if (parts[0] === 'new') node = await v.forms.profileForm(app, { kind: parts[1] || 'person' });
     else if (parts[0] === 'settings') node = await v.settings.view(app, parts[1]);

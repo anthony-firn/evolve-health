@@ -142,6 +142,12 @@ def main():
             rosa.click('dialog button:has-text("Mark it private")')
             rosa.wait_for_selector('h1:has-text("Sertraline")')
             expect(rosa.locator('.callout.private')).to_contain_text('Mental health')
+            # a search stays out of the address bar, and so out of the browser's history
+            rosa.fill('input[aria-label="Search this profile"]', 'Sertraline')
+            rosa.press('input[aria-label="Search this profile"]', 'Enter')
+            expect(rosa.locator('.row-link:has-text("Sertraline")')).to_be_visible()
+            assert rosa.url == profile_url + '/search', rosa.url
+            expect(rosa.locator('input[aria-label="Search this profile"]')).to_have_value('Sertraline')
             # "Not private" beside the categories sets aside the words it was about; a new word asks again
             rosa.goto(profile_url + '/new/condition')
             rosa.fill('input[placeholder="e.g. Asthma"]', 'Hand therapy')

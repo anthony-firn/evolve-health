@@ -13,7 +13,10 @@ import { shareHistory } from './share.mjs';
 import { openMeta } from '../../core/membership.mjs';
 
 
-export async function view(app, space, section, arg, arg2, query) {
+// The last search in each profile, kept in memory: in the address bar it would go into the browser's history.
+const searches = new Map();
+
+export async function view(app, space, section, arg, arg2) {
   const kind = space.membership.kind;
   const p = space.profile;
   const base = `#/p/${space.id}`;
@@ -23,23 +26,23 @@ export async function view(app, space, section, arg, arg2, query) {
   else if (section === 'k' && KINDS[arg]) content = kindList(space, arg);
   else if (section === 'r' && arg) content = await recordDetail(app, space, arg);
   else if (section === 'shares') content = await shareHistory(app, space);
-  else if (section === 'search') content = searchView(space, query.get('q') || '');
+  else if (section === 'search') content = searchView(space, searches.get(space.id) || '');
   else if (section === 'about') content = aboutView(app, space);
   else content = overview(app, space);
 
   const active = section === 'k' ? arg : section === 'r' ? space.get(arg)?.kind : section;
-  return shell(app, space, active, content, query);
+  return shell(app, space, active, content);
 }
 
 /** The profile frame (side navigation) around any profile page. */
-export function shell(app, space, active, content, query = new URLSearchParams()) {
+export function shell(app, space, active, content) {
   const kind = space.membership.kind;
   const p = space.profile;
   const base = `#/p/${space.id}`;
   const counts = Object.fromEntries(ORDER[kind].map((k) => [k, space.list(k).length]));
   const unread = unreadNotice(space.unreadCount()); // never hidden silently
-  const searchBox = h('input', { type: 'search', placeholder: 'Search this profile', 'aria-label': 'Search this profile', value: active === 'search' ? query.get('q') || '' : '' });
-  searchBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(`${base}/search?q=${encodeURIComponent(searchBox.value)}`); });
+  const searchBox = h('input', { type: 'search', placeholder: 'Search this profile', 'aria-label': 'Search this profile', value: active === 'search' ? searches.get(space.id) || '' : '' });
+  searchBox.addEventListener('keydown', (e) => { if (e.key === 'Enter') { searches.set(space.id, searchBox.value); go(`${base}/search`); } });
 
   return h('div.profile-layout',
     h('aside.side-nav', { 'aria-label': 'Profile sections' },
