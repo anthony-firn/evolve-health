@@ -61,6 +61,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
   // not the category, so a word written later asks again ("Hand therapy", then "started sertraline for depression").
   const pending = (v) => (pk === 'person' ? unaskedSensitive(kind, v, sensitive, dismissed) : []);
   const dismiss = (v, list) => { for (const w of sensitiveWords(kind, v)) if (list.includes(w.split(':')[0])) dismissed.add(w); };
+  const saved = existing ? sensitiveWords(kind, existing.data) : new Set(); // an edit asks only about words the saved version did not have
   const mark = (list) => { for (const s of list) { sensitive.add(s); sensitiveBoxes.get(s).checked = true; } };
 
   const values = () => {
@@ -126,8 +127,8 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
       for (const { f } of rows) if (f.required && f.type !== 'file' && (out[f.k] === undefined || out[f.k] === '')) { error.textContent = `${f.label} is required`; controls.get(f.k)?.el.focus(); return; }
       for (const k of Object.keys(out)) if (out[k] === '' || out[k] === undefined) delete out[k];
       if (pk === 'person') {
-        // Nothing is marked private on its own: a new record with an open suggestion asks first.
-        const ask = existing ? [] : pending(out);
+        // Nothing is marked private on its own: an open suggestion asks first.
+        const ask = unaskedSensitive(kind, out, sensitive, new Set([...dismissed, ...saved]));
         if (ask.length) {
           const yes = await askPrivate(ask);
           if (yes === undefined) return;
@@ -145,7 +146,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
         if (fileField && newFile) out[fileField.k] = await space.saveFile(await readFileBytes(newFile), { name: newFile.name, type: newFile.type || 'application/octet-stream' });
         else if (fileField && fileCleared) delete out[fileField.k];
         const id = await space.put(kind, out, existing?.rid);
-        const madePrivate = !existing && out.sensitive?.length && !(data.sensitive || []).length;
+        const madePrivate = out.sensitive?.length && !(data.sensitive || []).length;
         toast(madePrivate ? 'Saved and marked private' : 'Saved');
         appState.hold = false;
         go(`#/p/${space.id}/r/${id}`);
