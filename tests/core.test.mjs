@@ -2643,3 +2643,32 @@ for (const [what, make] of Object.entries({
     });
   });
 }
+
+test('a keyring merge that puts its own entry in place while a device takes a newer document\u2019s keys keeps those keys, and the pin, in the entry it saves', async () => {
+  const s = await ownerTwoDevices('Ray');
+  try {
+    await s.phone.rotateKeys(s.profile); // epoch 2, with a keyCheck: taking its keys checks it, and waits for that
+    await sync(s.phone);
+    const id = s.profile.id, onHelper = s.helper.space(id);
+    const doc = await docAt(s.helper, url, id);
+    const { gate, release } = gated();
+    const begun = new Promise((ready) => { // held in taking the keys, after the grant was opened: at the keyCheck
+      s.helper.openMyGrant = async function (...args) {
+        delete s.helper.openMyGrant;
+        const granted = await Vault.prototype.openMyGrant.apply(this, args);
+        ready(holdNext(crypto.subtle, 'digest', gate));
+        return granted;
+      };
+    });
+    const applying = s.helper.applyMembership(onHelper, doc);
+    await begun;
+    await s.helper.mergeRemoteKeyring(s.helper.client(url)); // its keyring from the node, from before epoch 2
+    release();
+    await applying;
+    const entry = s.helper.keyring.spaces[id];
+    assert.ok(entry.keys[2] && onHelper.rawKeys[2], 'the key of epoch 2, in the keyring and in use');
+    assert.equal(entry.version, doc.version, 'and the pin');
+    await onHelper.put('note', { title: 'epoch 2' });
+    assert.equal((await s.helper.db.getOps(id)).at(-1).epoch, 2);
+  } finally { for (const v of s.all) v.lock(); }
+});

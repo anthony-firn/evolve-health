@@ -808,8 +808,11 @@ export class Vault {
     const me = memberOf(doc, this.session.acct);
     if (!me) return this.lostAccess(space, doc);
     const granted = await this.openMyGrant(doc);
-    const entry = this.keyring.spaces[space.id]; // after: opening the grant may take a merged keyring
-    const { keys, otherKeys } = await takeKeys(entry, granted, doc);
+    // The entry as it is after each wait: opening the grant, or a sync while the keys are taken, may put a merged
+    // keyring in place, with its own entry.
+    let entry, chosen;
+    do chosen = await takeKeys(entry = this.keyring.spaces[space.id], granted, doc); while (entry !== this.keyring.spaces[space.id]);
+    const { keys, otherKeys } = chosen;
     space.setKeys(keys, otherKeys);
     const back = (space.membership.former || []).filter((f) => f.removedIn && !memberOf(space.membership, f.acct)).map((f) => ({ acct: f.acct, removedIn: f.removedIn }))
       .filter((u) => undoneIn(u, doc));
