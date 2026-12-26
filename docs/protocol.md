@@ -92,7 +92,8 @@ every key rotation, kept by every other change, and never for a later epoch than
 before `keyCheck` keeps it through its own rotation, where it then names an earlier epoch and says nothing.)
 `home` names the profile's home node and must be one of `nodes`; without it, the home node is the lowest node
 address in `nodes`. A version whose home node, `homeId` (once set) or `homeMoved` differs from the previous
-version's must be signed by the owner, and must raise `homeMoved` (when either version has `home`).
+version's, or that drops `home`, must be signed by the owner, and must raise `homeMoved` (when either version has
+`home`).
 A first-seen document must be signed by the owner or by a manager holding an owner certificate (version 1
 always by the owner). `version` and `epoch` are whole numbers from 1 up to 2^53 - 1.
 
@@ -261,7 +262,7 @@ node, so another node holding the same account would accept it within that time.
 | `DELETE /v1/accounts/:acct` | the account | erase keyring, inbox and the account's shares; refused (409) while it owns profiles on the node |
 | `POST /v1/accounts/:acct/inbox` | anyone | sealed message `{ v: 2, e, k, c }` (`e` 43 characters, `k` 2,091) or v1 `{ e, c }`, at most 16 KiB, 200 waiting |
 | `GET /v1/accounts/:acct/inbox` · `DELETE …/inbox/:id` | the account | |
-| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership. `?base=<sig>`: a change, taken only as the next version of the stored document whose `sig` it names (409 otherwise); `?copy=1`: a copy, taken when newer (409 when not), never where the stored document names this node home unless it moves the home away, skipping versions only if the owner's, and more than 64 ahead only if the owner's with a higher epoch (422). Neither: from an app before 0.3.0, refused (422) once the stored document has `home` or `grantsV`. 422 with the rule when the document breaks one; the stored document sent again is answered 200 |
+| `PUT /v1/spaces/:space` | owner or manager | create (owner) or update membership. `?base=<sig>`: a change, taken only as the next version of the stored document whose `sig` it names (409 otherwise); `?copy=1`: a copy, taken when newer (409 when not), never where the stored document names this node home unless it moves the home away, skipping versions only if the owner's, and more than 64 ahead only if the owner's with a higher epoch (422). Neither: from an app before 0.3.0, refused (422) once the stored document has `home` or `grantsV`, or once the node took a change with `base`, or a copy with `home` or `grantsV`, for the profile (it keeps that it did). 422 with the rule when the document breaks one; the stored document sent again is answered 200 |
 | `GET /v1/spaces/:space` | members and former members | membership, sequence number and the node's id (former members, so their devices can verify a removal) |
 | `DELETE /v1/spaces/:space` | owner | erase the profile from the node |
 | `POST /v1/spaces/:space/ops` | helpers and above | up to 500 envelopes, each verified against membership; failures are skipped and counted (`{ added, rejected, seq }`) |

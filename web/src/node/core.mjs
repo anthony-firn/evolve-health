@@ -287,11 +287,14 @@ export class StorageNode {
       if (held?.sig === doc.sig) return json(200, { ok: true, version: doc.version }); // sent again (its answer was lost)
       // A change names the document it was built on (`base`) and is taken only as the next version of the one held
       // here; otherwise 409, and the device loads this one. `copy`: a document the home node took, passed on. Neither:
-      // an app from before 0.3.0, which may change only profiles that no newer app has changed.
+      // an app from before 0.3.0, which may change only profiles that no newer app has changed. `based`, kept once
+      // set: a newer app changed it here, or passed on a document it wrote (with `home` or `grantsV`); a copy of
+      // an older app's document does not count, so the owner on that app can still change it.
       const base = ctx.url.searchParams.get('base');
       const copy = base === null && ctx.url.searchParams.has('copy');
+      const based = Boolean(rec?.based) || base !== null || (copy && (doc.home !== undefined || doc.grantsV !== undefined));
       if (held && base !== null && base !== held.sig) throw new HttpError(409, 'Membership rejected: built on an older document');
-      if (held && base === null && !copy && (held.home !== undefined || held.grantsV !== undefined)) {
+      if (held && base === null && !copy && (rec.based || held.home !== undefined || held.grantsV !== undefined)) {
         throw new HttpError(422, 'Membership rejected: update Evolve Health to change this profile');
       }
       // The home node takes no copies but the owner's, however far ahead (a home node restored from a backup catches
@@ -311,7 +314,7 @@ export class StorageNode {
       const grow = docBytes - (rec ? rec.docBytes ?? docBytes : 0);
       if (grow > 0) await this.charge(doc.owner, grow);
       if (grow < 0) await this.refund(doc.owner, -grow);
-      await this.kv.putJSON(`space/${space}`, { membership: doc, seq: rec?.seq || 0, bytes: (rec?.bytes || 0) + grow, docBytes, createdAt: rec?.createdAt || this.now() });
+      await this.kv.putJSON(`space/${space}`, { membership: doc, seq: rec?.seq || 0, bytes: (rec?.bytes || 0) + grow, docBytes, createdAt: rec?.createdAt || this.now(), ...(based && { based }) });
       return json(rec ? 200 : 201, { ok: true, version: doc.version });
     });
   }

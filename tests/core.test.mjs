@@ -2921,3 +2921,67 @@ for (const [what, make, made] of [
     });
   });
 }
+
+// Documents as an app from before 0.3.0 writes them (no `home`, no `grantsV`), straight to the node.
+test('once a newer app changed a profile on a node, or passed on a document it wrote, the node takes no change without a base; a copy of an old document does not count', async () => {
+  const owner = await account('Abe');
+  try {
+    await owner.addNode(url);
+    const put = (doc, query = '') => owner.client(url).request('PUT', `/v1/spaces/${doc.space}${query}`, { session: owner.session, body: doc });
+    const next = async (from, extra = {}) => {
+      await new Promise((r) => setTimeout(r, 2));
+      const doc = { ...structuredClone(from), version: from.version + 1, ...extra };
+      for (const k of Object.keys(doc)) if (doc[k] === undefined) delete doc[k];
+      return signMembership(owner.session, doc);
+    };
+    const old = async () => {
+      const { home, grantsV, ...doc } = await newMembership(owner.session, randomId(16), 'person', [url]);
+      const v1 = await signMembership(owner.session, doc);
+      await put(v1);
+      return v1;
+    };
+    const tooOld = (err) => err.status === 422 && /update Evolve Health to change this profile/.test(err.message);
+
+    let v1 = await old();
+    const v2 = await next(v1);
+    await put(v2, '?copy=1');
+    const v3 = await next(v2);
+    assert.equal((await put(v3)).version, v3.version, 'a copy of an old document leaves the old app able to change it');
+    const v4 = await next(v3);
+    await put(v4, `?base=${v3.sig}`);
+    await assert.rejects(put(await next(v4)), tooOld, 'after a change with a base, though the document has neither field');
+
+    v1 = await old();
+    const withHome = await next(v1, { home: url });
+    await put(withHome, '?copy=1');
+    const dropped = await next(withHome, { home: undefined }); // the owner may stop naming it
+    await put(dropped, '?copy=1');
+    await assert.rejects(put(await next(dropped)), tooOld, 'after a copy with `home`, though the document no longer has it');
+  } finally { owner.lock(); }
+});
+
+test('only the owner stops naming the home node in a membership document', async () => {
+  const { owner, profile, helper } = await sharedProfile('Bea', 'Cal');
+  const manager = await invite(owner, profile, 'Dov', 'manager');
+  try {
+    clearTimeout(owner.syncSoon);
+    await sync(owner);
+    const sign = (vault, from, extra = {}) => {
+      const doc = { ...structuredClone(from), version: from.version + 1, ...extra };
+      for (const k of Object.keys(doc)) if (doc[k] === undefined) delete doc[k];
+      return signMembership(vault.session, doc);
+    };
+    const put = (vault, doc, base) => vault.client(url).request('PUT', `/v1/spaces/${profile.id}?base=${base.sig}`, { session: vault.session, body: doc });
+    // Named by address only (`homeId` needs `home`, and only the owner changes it): one node, so it stays the home node.
+    const noId = await sign(owner, profile.membership, { homeId: undefined });
+    await put(owner, noId, profile.membership);
+    assert.equal(homeOf(noId), url);
+    const byManager = await sign(manager, noId, { home: undefined });
+    assert.equal(homeOf(byManager), url, 'the home node is the same');
+    assert.equal(await checkMembership(byManager, noId), 'only the owner can change the home node');
+    await assert.rejects(put(manager, byManager, noId), (err) => err.status === 422 && /only the owner can change the home node/.test(err.message));
+    const byOwner = await sign(owner, noId, { home: undefined });
+    assert.equal(await checkMembership(byOwner, noId), null);
+    assert.equal((await put(owner, byOwner, noId)).version, byOwner.version);
+  } finally { for (const v of [owner, helper, manager]) v.lock(); }
+});
