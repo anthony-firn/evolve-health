@@ -201,7 +201,8 @@ export class Space {
 
   /**
    * Delete the chunks of a file that no record refers to. Each file has its own random key, so no other file has
-   * the same chunks. A node that a sync sent them to first keeps them, unreadable, until its operator deletes them.
+   * the same chunks. A node that a sync sent them to first keeps them, unreadable, until the profile is deleted or
+   * its operator deletes them.
    */
   discardFile(ref) { return this.db.deleteBlobs(this.id, ref.h); }
 

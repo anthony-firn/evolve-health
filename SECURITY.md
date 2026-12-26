@@ -39,12 +39,13 @@ Please use GitHub's private vulnerability reporting on this repository rather th
   rebuilds it for your own check (CI checks this on Linux x86-64; other hosts have not been tried).
 - **Metadata.** Nodes learn which account owns which profile, who is a member, how many operations and
   chunks exist and when they change, and the network address of whoever connects. Sizes are padded to
-  buckets but not hidden. A recording discarded because Evolve Health locked while it was being saved
-  leaves nothing on the device, but a node that a sync sent some of its chunks to first keeps them,
-  unreadable, until its operator deletes them; their number shows roughly how long the recording was. The
-  bundled server does not log requests unless started with `--log`. People removed from a profile can
-  still fetch its membership document (account ids, roles and public keys, not names or records), so their
-  devices can verify the removal.
+  buckets but not hidden. A recording that was not saved, because Evolve Health locked while saving it or
+  its appointment could not be written, leaves nothing readable on the device, but a node that a sync sent
+  some of its chunks to first keeps them, unreadable, until the profile is deleted or the node's operator
+  deletes them; their number shows roughly how long the recording was. The bundled server does not log
+  requests unless started with `--log`. People removed from a profile can still fetch its membership
+  document (account ids, roles and public keys, not names or records), so their devices can verify the
+  removal.
 - **Recipients.** Anything you share can be kept, copied or printed by the recipient. Self-contained links
   and files enforce expiry in the viewer only. The profile's share history keeps a hosted link together
   with its PIN, encrypted like any record, so anyone with access to the profile, viewers included, can
