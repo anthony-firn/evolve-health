@@ -2672,3 +2672,35 @@ test('a keyring merge that puts its own entry in place while a device takes a ne
     assert.equal((await s.helper.db.getOps(id)).at(-1).epoch, 2);
   } finally { for (const v of s.all) v.lock(); }
 });
+
+// An approval refused because another device changed the document first is not made again on top of a decision that
+// device made about the same person.
+for (const [what, decide] of Object.entries({
+  'approved them': async (s, req) => { await s.phone.approveRequest(req.id); },
+  'approved, then removed them': async (s, req) => { await s.phone.approveRequest(req.id); await s.phone.removeMember(s.profile, req.acct); },
+})) {
+  test(`an approval made while another device ${what} changes nothing`, async () => {
+    const s = await ownerTwoDevices('Sol');
+    try {
+      const { code } = await s.phone.createInvite(s.profile, { role: 'contributor', label: 'Newcomer' });
+      const newcomer = await account('Tam');
+      s.all.push(newcomer);
+      await newcomer.acceptInvite(code);
+      await s.phone.syncAll(); await s.phone.syncAll(); // takes the reply, then saves its keyring on the node
+      await s.laptop.mergeRemoteKeyring(s.laptop.client(url)); // as when the laptop next saves its keyring
+      const req = s.laptop.requests().find((r) => r.acct === newcomer.session.acct);
+      assert.ok(req && s.phone.requests().some((r) => r.id === req.id), 'both devices have the request');
+      const { gate, release } = gated();
+      const begun = holdNext(crypto.subtle, 'encrypt', gate); // in the laptop's change, after it copied the document
+      const approving = s.laptop.approveRequest(req.id);
+      await begun;
+      await decide(s, req);
+      await sync(s.laptop);
+      const decided = s.profile.membership;
+      release();
+      await assert.rejects(approving, (err) => err instanceof MembershipError && err.reason === 'conflict');
+      assert.equal((await docAt(s.laptop, url, s.profile.id)).sig, decided.sig, 'the other device\u2019s decision stays');
+      assert.equal(s.onLaptop.membership.sig, decided.sig);
+    } finally { for (const v of s.all) v.lock(); }
+  });
+}

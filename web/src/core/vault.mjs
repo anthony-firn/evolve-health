@@ -1238,12 +1238,15 @@ export class Vault {
     const space = req && this.spaces.get(req.space);
     if (!space) throw new Error('That request is no longer valid');
     needKey(space);
+    const from = space.membership.version; // the document the person approves on
     const member = { acct: req.acct, role: req.role, signPub: req.signPub, boxPub: req.boxPub, since: Date.now() };
     // A request from an app without ML-KEM keys: their key may be on a node by now. Without one they join with
     // no grant, and get it once they publish a key (catchUpGrants); until then the profile stays pending for them.
     const kem = kemPubOk(req.kemPub) ? { kemPub: req.kemPub, kemSig: req.kemSig } : await this.lookupKem(member, space.membership.nodes || []);
     if (kem) Object.assign(member, kem);
     await this.updateMembership(space, async (doc) => { // all from `doc`, the document it changes (see onLatest)
+      // Since then another device approved them, or approved and removed them: that decision stays.
+      if (doc.version > from && (memberOf(doc, req.acct) || doc.former?.some((m) => m.acct === req.acct && m.removedIn > from))) throw new MembershipError('conflict');
       const before = doc.former?.find((m) => m.acct === req.acct);
       if (member.role === 'viewer') member.writeUntil = before ? before.writeUntil ?? before.removed : 0;
       const names = (await openMeta(doc, space.rawKeys)).names || {};
