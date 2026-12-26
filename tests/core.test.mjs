@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { cp, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import http from 'node:http';
 import { argon2idInline } from '../web/src/lib/kdf.mjs';
 import { hex, utf8, fromUtf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
 import { aesKey, seal, open as openSealed, sign, pad, boxFor, unbox, generateKem } from '../web/src/lib/crypto.mjs';
@@ -345,6 +346,27 @@ test('two devices of one account sync through a node; Emergency Kit signs in', a
   assert.equal(pet.space.get(rid).data.lot, 'B2');
   assert.equal(space.get(rid).data.lot, 'B2');
   phone.lock(); laptop.lock();
+});
+
+test('Emergency Kit sign-in refuses key-stretching settings out of range from a node, at once', async () => {
+  const phone = await account('Uma');
+  const rec = phone.session.record;
+  phone.lock();
+  // A hostile or broken node's answer (m = 8 KiB keeps an unchecked run to seconds, not minutes).
+  const answer = { acct: rec.acct, signPub: rec.signPub, boxPub: rec.boxPub, kdf: { ...rec.kdf, m: 8, t: 1000000 }, header: rec.header };
+  const fake = http.createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(answer)); });
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  try {
+    const laptop = await Vault.open({ memory: true });
+    const started = Date.now();
+    await assert.rejects(laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', rec, [`http://127.0.0.1:${fake.address().port}`])), 'Uma correct horse battery staple'),
+      /Key-stretching settings out of range; this account was not opened/);
+    assert.ok(Date.now() - started < 2000, `refused within 2 s, not after ${Date.now() - started} ms`);
+    assert.equal(laptop.session, null);
+  } finally {
+    fake.closeAllConnections();
+    fake.close();
+  }
 });
 
 /** Make `vault` see `served()` whenever it asks a node for profile `id`'s membership. */

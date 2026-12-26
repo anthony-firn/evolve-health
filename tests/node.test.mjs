@@ -17,6 +17,7 @@ import { fetchShare } from '../web/src/core/sync.mjs';
 import { sealShare, openShare, pinProof, pinProofHash } from '../web/src/share/package.mjs';
 import { sign } from '../web/src/lib/crypto.mjs';
 import { b64url, fromB64url, utf8, randomId } from '../web/src/lib/bytes.mjs';
+import { ACCOUNT_KDF } from '../web/src/lib/kdf.mjs';
 
 const FAST = { alg: 'argon2id', m: 256, t: 1, p: 1 };
 const cleanup = [];
@@ -300,8 +301,20 @@ async function direct(config = {}, kv = new MemoryKV()) {
   };
   const call = async (...args) => n.handle(await request(...args));
   assert.equal((await call('PUT', `/v1/accounts/${s.acct}`, { signPub: s.signPub, boxPub: s.boxPub, authHash: 'A'.repeat(43), kdf: record.kdf, header: record.header })).status, 201);
-  return { n, s, call, request };
+  return { n, s, record, call, request };
 }
+
+test('a node takes key-stretching settings only within the bounds an app opens an account with', async () => {
+  const { s, record, call } = await direct();
+  const put = (kdf, version) => call('PUT', `/v1/accounts/${s.acct}`, { kdf, header: { ...record.header, version } });
+  for (const bad of [{ t: 11 }, { t: 0 }, { t: 1.5 }, { p: 5 }, { p: 0 }, { m: 262145 }, { m: 7 }, { m: 31, p: 4 }, { alg: 'argon2i' }, { salt: 'short' }]) {
+    assert.equal((await put({ ...record.kdf, ...bad }, 2)).status, 400, JSON.stringify(bad));
+  }
+  let version = 1;
+  for (const good of [ACCOUNT_KDF, FAST, { alg: 'argon2id', m: 262144, t: 10, p: 4 }, { alg: 'argon2id', m: 32, t: 1, p: 4 }]) {
+    assert.equal((await put({ ...good, salt: record.kdf.salt }, ++version)).status, 200, JSON.stringify(good));
+  }
+});
 
 test('operations are charged for everything stored, and only well-formed envelopes are stored', async () => {
   const { n, s, call } = await direct({ quotaBytes: 64 * 1024 });

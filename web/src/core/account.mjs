@@ -7,7 +7,7 @@
 // guess the passphrase offline without also having the Secret Key.
 import { b64url, fromB64url, concat, utf8, fromUtf8, randomBytes, base32, fromBase32, groupCode } from '../lib/bytes.mjs';
 import { aesKey, seal, open, hkdf, sha256, sign, generateSigning, generateBox, generateKem, importSigner, importBoxKey, accountIdFor } from '../lib/crypto.mjs';
-import { argon2id, ACCOUNT_KDF } from '../lib/kdf.mjs';
+import { argon2id, checkKdf, ACCOUNT_KDF } from '../lib/kdf.mjs';
 import { kemText } from './membership.mjs';
 
 /** Keyring format: 1 had Ed25519 and X25519 keys; 2 adds `kems`, ML-KEM-1024 keys (see migrateKeyring). */
@@ -16,6 +16,7 @@ export const KEYRING_VERSION = 2;
 export const normalizePassphrase = (p) => p.normalize('NFKC').trim();
 
 async function deriveAccountKey(passphrase, secretKey, kdf, acct) {
+  checkKdf(kdf); // every way in: sign-up, unlock, Emergency Kit, backup restore, passphrase change
   const stretched = await argon2id(utf8(normalizePassphrase(passphrase)), fromB64url(kdf.salt), kdf, 32);
   const raw = await hkdf(concat(stretched, secretKey), `evolve-health/v1/account|${acct}`, 32, fromB64url(kdf.salt));
   stretched.fill(0);

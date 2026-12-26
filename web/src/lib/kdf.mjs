@@ -5,6 +5,20 @@ import { scriptURL } from './tt.mjs';
 
 export const ACCOUNT_KDF = Object.freeze({ alg: 'argon2id', m: 65536, t: 3, p: 1 });
 export const PIN_KDF = Object.freeze({ alg: 'argon2id', m: 19456, t: 2, p: 1 });
+
+/**
+ * True when account key-stretching settings `{ alg, m, t, p, salt }` are within what an account is opened with:
+ * 1 to 4 lanes, 1 to 10 passes, 8 KiB per lane up to 256 MiB, and the 16-byte salt every account is made with.
+ * They come from outside (a node, a stored record, a backup), and stretching is the costliest step, so a broken or
+ * hostile node cannot make signing in hang or run out of memory. Nodes take no others either.
+ */
+export const kdfInRange = (k) => k !== null && typeof k === 'object' && k.alg === 'argon2id' && typeof k.salt === 'string' && /^[A-Za-z0-9_-]{22}$/.test(k.salt)
+  && [k.m, k.t, k.p].every(Number.isSafeInteger) && k.p >= 1 && k.p <= 4 && k.t >= 1 && k.t <= 10 && k.m >= 8 * k.p && k.m <= 262144;
+
+/** Throws unless kdfInRange: settings outside it are refused, not clamped (other settings make another key). */
+export function checkKdf(k) {
+  if (!kdfInRange(k)) throw new Error('Key-stretching settings out of range; this account was not opened');
+}
 const WASM_URL = new URL('./argon2.wasm', import.meta.url);
 
 let modulePromise;

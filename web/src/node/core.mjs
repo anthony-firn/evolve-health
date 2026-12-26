@@ -6,6 +6,7 @@
 // receives a passphrase, a Secret Key or a profile key. Anyone can run one; people can use several.
 import { b64url, fromB64url, fromUtf8, utf8, randomId } from '../lib/bytes.mjs';
 import { sha256, verify, accountIdFor } from '../lib/crypto.mjs';
+import { kdfInRange } from '../lib/kdf.mjs';
 import { checkMembership, homeOf, kemPubOk, ROLES } from './../core/membership.mjs';
 
 export const NODE_VERSION = '0.3.0';
@@ -559,10 +560,7 @@ export class StorageNode {
 }
 
 function checkId(id) { if (!ID.test(id)) throw new HttpError(400, 'Bad id'); }
-function validKdf(k) {
-  return k !== null && typeof k === 'object' && k.alg === 'argon2id' && /^[A-Za-z0-9_-]{22}$/.test(k.salt)
-    && [k.m, k.t, k.p].every((n) => Number.isSafeInteger(n) && n > 0 && n <= 4194304) && JSON.stringify(k).length <= 256;
-}
+function validKdf(k) { return kdfInRange(k) && JSON.stringify(k).length <= 256; } // only settings an app opens an account with
 /** Share packages start with [format version 1, has PIN]. */
 const hasPin = (bytes) => bytes.length > 1 && bytes[0] === 1 && bytes[1] === 1;
 function equalText(a, b) {
