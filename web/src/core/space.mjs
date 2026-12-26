@@ -165,18 +165,20 @@ export class Space {
     const stored = JSON.parse(json).data;
     const bad = del ? null : readRecord(kind, stored).bad; // no device, this one included, could read it
     if (bad) throw new Error(`Not saved: ${unfit(kind, stored, bad)}.`);
-    // The epoch is read once for both its key and the label. If the key changes while sealing (someone was removed,
-    // and the old key is one they hold), it is sealed again with the new one before anything is stored; each change
-    // takes a new membership document, so this ends.
-    let env;
+    // The epoch and its key are read once, for both sealing and the label. If either changes while sealing (someone
+    // was removed, and the old key is one they hold; or another key became the one to write with for the epoch), it
+    // is sealed again with the new one before anything is stored; each change takes a new membership document or
+    // keyring, so this ends.
+    let env, raw;
     do {
       const epoch = this.epoch;
+      raw = this.rawKeys[epoch];
       const key = await this.key(epoch);
       if (!key) throw new Error('Not saved: this device does not have the profile\u2019s current key yet, so others could not read it. It comes from the owner\u2019s or a manager\u2019s device that has it, at its next sync.');
       env = { v: 1, space: this.id, id: randomId(16), epoch, author: this.session.acct };
       env.c = b64url(await seal(key, pad(utf8(json)), opAad(env)));
       env.sig = b64url(await sign(this.session.signer, opSigned(env)));
-    } while (env.epoch !== this.epoch);
+    } while (env.epoch !== this.epoch || raw !== this.rawKeys[env.epoch]);
     return env;
   }
 

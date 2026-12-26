@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { argon2idInline } from '../web/src/lib/kdf.mjs';
 import { hex, utf8, fromUtf8, b64url, fromB64url, randomId } from '../web/src/lib/bytes.mjs';
-import { aesKey, seal, sign, pad, boxFor, unbox, generateKem } from '../web/src/lib/crypto.mjs';
+import { aesKey, seal, open as openSealed, sign, pad, boxFor, unbox, generateKem } from '../web/src/lib/crypto.mjs';
 import { Vault, MembershipError } from '../web/src/core/vault.mjs';
 import { parseKit, kitLink, passphraseStrength, suggestPassphrase, createAccount, mergeKeyrings, adoptKeyring } from '../web/src/core/account.mjs';
 import { newMembership, signMembership, checkMembership, newEpochKey, memberOf, validKem, kemText, hasV1Grants, epochKeyCheck, keyCheckCurrent,
@@ -478,6 +478,7 @@ for (const [step, hold] of Object.entries({
   'importing the key': (profile, gate) => { profile.setKeys(profile.rawKeys); return holdNext(crypto.subtle, 'importKey', gate); },
   'looking the key up': (profile, gate) => holdNext(profile, 'key', gate),
   'sealing the record': (profile, gate) => holdNext(crypto.subtle, 'encrypt', gate),
+  'signing the record': (profile, gate) => holdNext(crypto.subtle, 'sign', gate),
 })) {
   test(`a record written while the profile key changes is sealed with the new key (key changed while ${step})`, async () => {
     const vault = await account('Ivy');
@@ -497,6 +498,26 @@ for (const [step, hold] of Object.entries({
     } finally { vault.lock(); }
   });
 }
+
+test('a record written while another key becomes the one to write with for the same epoch is sealed with that key', async () => {
+  const vault = await account('Joy');
+  try {
+    const profile = await vault.createProfile({ kind: 'person', name: 'Joy' });
+    const old = profile.rawKeys[1], next = newEpochKey();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const begun = holdNext(crypto.subtle, 'sign', gate);
+    const saving = profile.put('note', { title: 'same epoch' });
+    await begun;
+    profile.setKeys({ 1: next }, { 1: [old] }); // what a keyring merge does when the keyCheck names a key it brought (chooseKeys)
+    release();
+    const rid = await saving;
+    const env = (await vault.db.getOps(profile.id)).at(-1);
+    assert.equal(env.epoch, 1);
+    await openSealed(await aesKey(fromB64url(next)), fromB64url(env.c), `EHop1|${env.space}|${env.id}|${env.epoch}|${env.author}`); // throws if not
+    assert.equal(profile.get(rid)?.data.title, 'same epoch');
+  } finally { vault.lock(); }
+});
 
 test('a write says it stored nothing only when it failed before storing anything', async () => {
   const vault = await account('Uma');
