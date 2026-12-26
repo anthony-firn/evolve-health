@@ -350,15 +350,19 @@ export class Vault {
   }
 
   /** Remove a profile from this account. Owners also ask their nodes to delete it: returns the nodes that did not confirm. */
-  async removeProfile(id) {
+  async removeProfile(id, { wait = 15000 } = {}) {
     const space = this.spaces.get(id);
     const entry = this.keyring.spaces[id];
-    const kept = [];
-    if (space?.membership.owner === this.session.acct) {
-      for (const url of space.membership.nodes || []) {
-        try { await this.client(url).request('DELETE', `/v1/spaces/${id}`, { session: this.session }); } catch { kept.push(url); }
-      }
-    }
+    const nodes = space?.membership.owner === this.session.acct ? space.membership.nodes || [] : [];
+    // Asked all at once; a node that has not answered within `wait` ms counts as not having confirmed, so a hung
+    // node does not hold the delete up.
+    const confirmed = await Promise.all(nodes.map((url) => {
+      let timer;
+      const late = new Promise((resolve, reject) => { timer = setTimeout(reject, wait); });
+      return Promise.race([this.client(url).request('DELETE', `/v1/spaces/${id}`, { session: this.session }), late])
+        .then(() => true, () => false).finally(() => clearTimeout(timer));
+    }));
+    const kept = nodes.filter((url, i) => !confirmed[i]);
     if (entry) entry.removed = true, entry.removedAt = Date.now();
     this.spaces.delete(id);
     await this.db.deleteSpace(id);

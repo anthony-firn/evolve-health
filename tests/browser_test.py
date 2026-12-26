@@ -135,6 +135,10 @@ def main():
             sulfa_page = rosa.url
             profile_url = rosa.url.split('/r/')[0]
             pid = profile_url.split('#/p/')[1]
+            # deleting a profile does not claim to end access a node may still give
+            rosa.goto(profile_url + '/about')
+            expect(rosa.locator('.danger-zone')).to_contain_text('People you gave access to keep what is on their devices, and can still sync the profile through any node that does not delete it.')
+            expect(rosa.locator('.danger-zone')).not_to_contain_text('ends everyone')
             # a record about a private topic is marked private only when she says so
             rosa.goto(profile_url + '/new/medication')
             rosa.fill('input[placeholder="e.g. Lisinopril"]', 'Sertraline')

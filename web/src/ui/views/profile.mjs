@@ -202,13 +202,13 @@ function aboutView(appState, space) {
     h('div.list-head', h('h1', kind === 'pet' ? 'Pet details' : 'Profile details'), space.canWrite() ? button('Edit', () => go(`#/p/${space.id}/edit/profile`), { iconName: 'edit' }) : null),
     h('dl.details', PROFILE_FIELDS[kind].filter((f) => p[f.k]).map((f) => [h('dt', f.label), h('dd', f.type === 'date' ? fmtDate(p[f.k]) : f.options ? (f.options.find((o) => o.value === p[f.k])?.label || p[f.k]) : p[f.k])])),
     space.role === 'owner' ? h('section.panel.danger-zone', h('h2', 'Delete this profile'),
-      h('p', 'Deletes every record, file and recording in this profile from this device, asks your sync nodes to delete their copies, and ends everyone\u2019s access. People you gave access to may still have copies on their devices.'),
+      h('p', 'Deletes every record, file and recording in this profile from this device, and asks your sync nodes to delete their copies. People you gave access to keep what is on their devices, and can still sync the profile through any node that does not delete it.'),
       button('Delete profile', async () => {
         if (await confirmDialog(`Delete ${p.name || 'this profile'}?`, 'This cannot be undone.', { ok: 'Delete everything', danger: true })) {
           const kept = await appState.vault.removeProfile(space.id);
           if (kept.length) {
             await modal((close) => h('div.dialog-body', h('h2', 'Deleted here, not on every sync node'),
-              h('p', `${kept.map(nodeLabel).join(', ')} did not confirm deleting ${p.name || 'this profile'}. ${kept.length > 1 ? 'They keep encrypted copies they cannot read until their operators delete them.' : 'It keeps an encrypted copy it cannot read until its operator deletes it.'}`),
+              h('p', `${kept.map(nodeLabel).join(', ')} did not confirm deleting ${p.name || 'this profile'}. ${kept.length > 1 ? 'They may keep encrypted copies, and people with access can still sync the profile through them, until their operators delete them.' : 'It may keep an encrypted copy, and people with access can still sync the profile through it, until its operator deletes it.'}`),
               h('div.actions', button('OK', () => close(), { kind: 'primary' }))));
           } else toast('Profile deleted');
           go('#/');

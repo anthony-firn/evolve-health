@@ -641,7 +641,7 @@ test('managers can add helpers but not other managers; owners can', async () => 
   await assert.rejects(mgr.updateMembership(asManager, () => doc), /not allowed/);
 });
 
-test('owners can erase a profile from the node, and learn which nodes did not confirm', async () => {
+test('owners can erase a profile from the node, and learn which nodes did not confirm', { timeout: 30000 }, async () => {
   const { url, dir } = await node();
   const v = await person('Lu');
   await v.addNode(url);
@@ -660,6 +660,19 @@ test('owners can erase a profile from the node, and learn which nodes did not co
   gone.server.closeAllConnections();
   gone.server.close();
   assert.deepEqual(await v.removeProfile(other.id), [gone.url]);
+  // a node that takes the request and never answers does not hold the delete up
+  const hung = await node();
+  await v.addNode(hung.url);
+  const third = await v.createProfile({ kind: 'pet', name: 'Pip', species: 'Bird' });
+  await v.syncAll();
+  hung.server.removeAllListeners('request');
+  hung.server.on('request', () => {});
+  const started = Date.now();
+  assert.deepEqual(await v.removeProfile(third.id, { wait: 300 }), [gone.url, hung.url]);
+  assert.ok(Date.now() - started < 5000);
+  assert.equal(v.space(third.id), null);
+  hung.server.closeAllConnections();
+  hung.server.close();
 });
 
 test('signed requests expire and cannot be moved to another path', async () => {
