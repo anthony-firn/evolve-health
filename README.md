@@ -66,8 +66,8 @@ mine:
   metadata: which accounts belong to each profile, how much is stored and when it changes, and the network
   address of whoever connects. The bundled node keeps no request log unless started with `--log`.
 - Records you mark private (mental health, reproductive and sexual health, substance use, genetic testing,
-  HIV and STIs) are never preselected by any share preset. Records that clearly mention these topics are
-  marked private automatically, and you can untick that.
+  HIV and STIs) are never preselected by any share preset. When a record you add or import mentions one of
+  these topics, Evolve Health suggests marking it private, and you choose before it is saved.
 - Sharing with an *Insurer, employer or lawyer* preselects nothing and explains the stakes first. Evolve
   Health does not help anyone leave things off an application: answering truthfully matters, because
   misstatements can void a policy.
@@ -194,8 +194,8 @@ on Linux x86-64; other hosts have not been tried).
 - `tests/web.test.mjs`: which attachment types open in a tab, the CSP meta tag, the service worker's caches,
   the copy of NOTICE served with the app.
 - `tests/health.test.mjs`: SMART Health Card signing/verification and tampering, numeric QR text, C-CDA
-  (negation, narrative references, no DTD expansion), ZIP and decompression limits, share packages and PINs, transcripts, and no
-  share preset preselecting a record marked private.
+  (negation, narrative references, no DTD expansion), ZIP and decompression limits, share packages and PINs, transcripts, no
+  share preset preselecting a record marked private, and private topics suggested from whole words only.
 - `tests/fhir.test.mjs`: R4 required elements, references, time zones, dates that are not dates left out
   and counted, and an export-import round trip.
 - `tests/qr.test.mjs`: the QR encoder matches, module for module, 76 matrices recorded from the `qrcode` package

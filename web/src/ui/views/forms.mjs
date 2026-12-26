@@ -24,6 +24,9 @@ function control(f, value, profileKind, onChange) {
   return el;
 }
 
+// Category names inside a sentence: "mental health", "HIV and STIs".
+const topics = (list) => list.map((s) => SENSITIVE[s].replace(/^[A-Z](?![A-Z])/, (c) => c.toLowerCase())).join(' or ');
+
 function readValue(f, el) {
   const v = el.value.trim();
   if (f.type === 'number') return v === '' ? undefined : Number(v);
@@ -48,8 +51,12 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
   let newFile = null;
   let fileCleared = false;
   const sensitive = new Set(data.sensitive || []);
+  const dismissed = new Set(); // categories the person said this record is not about
   const sensitiveBoxes = new Map();
   const suggestion = h('p.hint.suggest', { 'aria-live': 'polite' });
+  // Suggested from the wording, and neither ticked nor turned down yet.
+  const pending = (v) => (pk === 'person' ? suggestSensitive(kind, v).filter((s) => !sensitive.has(s) && !dismissed.has(s)) : []);
+  const mark = (list) => { for (const s of list) { sensitive.add(s); sensitiveBoxes.get(s).checked = true; } };
 
   const values = () => {
     const out = { ...data };
@@ -63,11 +70,10 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
       row.wrap.hidden = row.f.when ? !row.f.when(v) : false;
       if (row.f.labelFor) row.wrap.querySelector('label').textContent = row.f.labelFor(v);
     }
-    if (pk === 'person') {
-      const found = suggestSensitive(kind, v).filter((s) => !sensitive.has(s));
-      suggestion.textContent = found.length ? `This may be about ${found.map((s) => SENSITIVE[s].toLowerCase()).join(' or ')}. ` : '';
-      if (found.length) suggestion.append(button('Mark it private', () => { for (const s of found) { sensitive.add(s); sensitiveBoxes.get(s).checked = true; } refresh(); }, { small: true, iconName: 'lock' }));
-    }
+    const found = pending(v);
+    suggestion.textContent = found.length ? `This may be about ${topics(found)}. ` : '';
+    if (found.length) suggestion.append(button('Mark it private', () => { mark(found); refresh(); }, { small: true, iconName: 'lock' }),
+      button('Not private', () => { for (const s of found) dismissed.add(s); refresh(); }, { small: true, kind: 'ghost' }));
   };
 
   for (const f of meta.fields) {
@@ -98,7 +104,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
     h('p.hint', 'Private records are never preselected when you share, whoever you share with. Use this for anything you want to keep tightly held.'),
     h('div.check-grid', Object.entries(SENSITIVE).map(([k, label]) => {
       const box = h('input', { type: 'checkbox', checked: sensitive.has(k) });
-      box.addEventListener('change', () => { if (box.checked) sensitive.add(k); else sensitive.delete(k); refresh(); });
+      box.addEventListener('change', () => { if (box.checked) sensitive.add(k); else { sensitive.delete(k); dismissed.add(k); } refresh(); });
       sensitiveBoxes.set(k, box);
       return h('label.check', box, ` ${label}`);
     })), suggestion) : null;
@@ -112,8 +118,14 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
       for (const { f } of rows) if (f.required && f.type !== 'file' && (out[f.k] === undefined || out[f.k] === '')) { error.textContent = `${f.label} is required`; controls.get(f.k)?.el.focus(); return; }
       for (const k of Object.keys(out)) if (out[k] === '' || out[k] === undefined) delete out[k];
       if (pk === 'person') {
-        // Auto-mark new records that clearly fall in a private category; the person can untick it later.
-        if (!existing) for (const s of suggestSensitive(kind, out)) sensitive.add(s);
+        // Nothing is marked private on its own: a new record with an open suggestion asks first.
+        const ask = existing ? [] : pending(out);
+        if (ask.length) {
+          const yes = await confirmDialog('Mark this record private?', [`It may be about ${topics(ask)}.`, 'Private records are never preselected when you share, whoever you share with.'], { ok: 'Mark it private', cancel: 'Not private' });
+          if (yes === undefined) return;
+          if (yes) mark(ask); else for (const s of ask) dismissed.add(s);
+          refresh();
+        }
         out.sensitive = [...sensitive];
         if (!out.sensitive.length) delete out.sensitive;
       }
@@ -125,8 +137,8 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
         if (fileField && newFile) out[fileField.k] = await space.saveFile(await readFileBytes(newFile), { name: newFile.name, type: newFile.type || 'application/octet-stream' });
         else if (fileField && fileCleared) delete out[fileField.k];
         const id = await space.put(kind, out, existing?.rid);
-        const autoPrivate = !existing && out.sensitive?.length && !(data.sensitive || []).length;
-        toast(autoPrivate ? 'Saved and marked private' : 'Saved');
+        const madePrivate = !existing && out.sensitive?.length && !(data.sensitive || []).length;
+        toast(madePrivate ? 'Saved and marked private' : 'Saved');
         appState.hold = false;
         go(`#/p/${space.id}/r/${id}`);
       } catch (err) {

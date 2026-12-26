@@ -104,10 +104,19 @@ def main():
             rosa.wait_for_selector('.emergency')
             rosa.select_option('.add-select', 'allergy')
             rosa.fill('input[placeholder="e.g. Penicillin"]', 'Sulfa drugs')
-            rosa.fill('input[placeholder="e.g. Hives, swelling"]', 'Rash')
+            rosa.fill('input[placeholder="e.g. Hives, swelling"]', 'Hives')
             rosa.click('button:has-text("Save")')
             rosa.wait_for_selector('h1:has-text("Sulfa drugs")')
+            assert rosa.locator('.callout.private').count() == 0, 'an allergy with hives was marked private'
             profile_url = rosa.url.split('/r/')[0]
+            # a record about a private topic is marked private only when she says so
+            rosa.goto(profile_url + '/new/medication')
+            rosa.fill('input[placeholder="e.g. Lisinopril"]', 'Sertraline')
+            rosa.click('form.record-form button[type=submit]')
+            expect(rosa.locator('dialog')).to_contain_text('It may be about mental health.')
+            rosa.click('dialog button:has-text("Mark it private")')
+            rosa.wait_for_selector('h1:has-text("Sertraline")')
+            expect(rosa.locator('.callout.private')).to_contain_text('Mental health')
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')

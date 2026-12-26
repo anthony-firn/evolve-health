@@ -363,6 +363,35 @@ test('presets never preselect private records; sensitivity is suggested from wor
   assert.deepEqual(suggestSensitive('condition', { name: 'Asthma' }), []);
 });
 
+test('private categories are suggested from whole words, not from parts of other words or phrases about something else', () => {
+  assert.deepEqual(suggestSensitive('allergy', { substance: 'Penicillin', reaction: 'Hives', severity: 'moderate' }), [], 'hives is not HIV');
+  const notPrivate = [
+    'Hive', 'Hiving', 'Hivewell Pharmacy', 'Stdev', 'StDenis Clinic',
+    'Bowel prep', 'Colonoscopy prep', 'Prep for surgery', 'Meal prep', 'Herpes zoster', 'Herpes zoster vaccine',
+    'Physical therapy', 'Physical therapist', 'Occupational therapy', 'Speech therapy', 'Respiratory therapy', 'Radiation therapy',
+    'Hormone therapy', 'Oxygen therapy', 'IV therapy', 'Infusion therapy', 'Massage therapy', 'Vision therapy', 'Antibiotic therapy',
+    'Insulin therapy', 'Biologic therapy', 'Gene therapy', 'Therapeutic', 'Therapeutic range', 'Nutrition counseling', 'Dietary counseling', 'Lactation counseling',
+    'Smoking cessation counseling', 'Financial counselor', 'Depressed skull fracture', 'ST depression on ECG', 'Respiratory depression',
+    'Tongue depressor', 'CNS depressant', 'Panic button', 'Lithium battery', 'Swallowed a lithium button battery',
+    'Cardiac rehab', 'Cardiac rehabilitation', 'Pulmonary rehabilitation', 'Physical rehab', 'Stroke rehab', 'Knee rehab',
+    'Rehabilitation hospital', 'Unknown substance', 'Chemical substance', 'Substance P',
+    'Huntington Hospital', 'Huntington Beach Pharmacy', 'Huntington Park Clinic',
+  ];
+  for (const name of notPrivate) assert.deepEqual(suggestSensitive('condition', { name }), [], name);
+  assert.deepEqual(suggestSensitive('visit', { type: 'Physical therapy', provider: 'Riverside Physical Therapist' }), []);
+  const stillPrivate = {
+    hiv: ['HIV', 'HIV test', 'PrEP', 'Truvada', 'Herpes', 'Genital herpes', 'HPV vaccine', 'STD test', 'STIs', 'Chlamydia'],
+    mental: ['Therapy or counseling', 'Therapist', 'Talk therapy', 'Psychotherapy', 'Counseling', 'Depression', 'Feeling depressed', 'Panic attacks', 'Lithium'],
+    substance: ['Rehab', 'Drug rehab', 'Alcohol rehabilitation', 'Substance use disorder', 'Opioid use disorder'],
+    genetic: ['Huntington\u2019s disease', 'Huntington disease', 'BRCA1', 'APOE4', 'Genetic counseling', 'DNA testing'],
+    reproductive: ['Pregnancy', 'Contraceptive pill', 'Obstetrician'],
+    sexual: ['Sexually transmitted infection test'],
+  };
+  for (const [category, names] of Object.entries(stillPrivate)) for (const name of names) assert.ok(suggestSensitive('condition', { name }).includes(category), `${name} suggests ${category}`);
+  assert.deepEqual(suggestSensitive('condition', { name: 'Physical therapy for anxiety' }), ['mental']);
+  assert.deepEqual(suggestSensitive('condition', { name: 'Genetic counseling' }), ['genetic']);
+});
+
 test('imports skip records already in the profile', () => {
   const existing = [{ kind: 'allergy', data: { substance: 'Latex' } }];
   const { fresh, dupes } = dedupe({ list: () => existing }, [{ kind: 'allergy', data: { substance: 'latex' } }, { kind: 'allergy', data: { substance: 'Peanut' } }], recordTitle, recordDate);

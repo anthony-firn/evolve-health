@@ -95,8 +95,11 @@ export async function view(app, space) {
           const box = h('input', { type: 'checkbox', checked: r.selected });
           box.addEventListener('change', () => { r.selected = box.checked; });
           const sens = pk === 'person' ? suggestSensitive(kind, r.data) : [];
+          // Shown before anything is saved, and the person can untick it.
+          const privateBox = h('input', { type: 'checkbox', checked: r.private !== false });
+          privateBox.addEventListener('change', () => { r.private = privateBox.checked; });
           return h('li', h('label.check', box, h('span', h('strong', recordTitle(r)), h('span.muted', [recordSub(r), fmtDate(recordDate(r))].filter(Boolean).join(' · ')))),
-            sens.length ? h('span.badge.private', icon('lock', { size: 12 }), `Will be private: ${sens.map((s) => SENSITIVE[s]).join(', ')}`) : null);
+            sens.length ? h('label.check.small', privateBox, icon('lock', { size: 14 }), `Mark it private: ${sens.map((s) => SENSITIVE[s]).join(', ')}`) : null);
         })))),
       h('div.actions', button('Start over', drawStart), button(`Import ${result.records.length} records`, async () => {
         fill(root, spinner('Encrypting and saving…'));
@@ -104,7 +107,7 @@ export async function view(app, space) {
         for (const r of result.records.filter((x) => x.selected)) {
           const data = { ...r.data };
           if (r.file) data.file = await space.saveFile(r.file.bytes, { name: r.file.name, type: r.file.type });
-          if (pk === 'person') { const s = suggestSensitive(r.kind, data); if (s.length) data.sensitive = s; }
+          if (pk === 'person' && r.private !== false) { const s = suggestSensitive(r.kind, data); if (s.length) data.sensitive = s; }
           await space.put(r.kind, data);
           n++;
         }

@@ -129,10 +129,11 @@ export function modal(build, { label = 'Dialog', wide = false } = {}) {
   });
 }
 
-export function confirmDialog(title, body, { ok = 'Continue', danger = false } = {}) {
+/** Resolves true for `ok`, false for `cancel`, and undefined when closed with Escape. */
+export function confirmDialog(title, body, { ok = 'Continue', cancel = 'Cancel', danger = false } = {}) {
   return modal((close) => h('div.dialog-body',
     h('h2', title), ...(Array.isArray(body) ? body : [body]).map((p) => (p instanceof Node ? p : h('p', p))),
-    h('div.actions', button('Cancel', () => close(false)), button(ok, () => close(true), { kind: danger ? 'danger' : 'primary' }))));
+    h('div.actions', button(cancel, () => close(false)), button(ok, () => close(true), { kind: danger ? 'danger' : 'primary' }))));
 }
 
 // A tab opened on a blob: URL runs on this app's origin, so attachments (which other members or imports

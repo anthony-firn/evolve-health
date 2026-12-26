@@ -38,19 +38,30 @@ export const SENSITIVE = {
   hiv: 'HIV and STIs',
 };
 
+// Whole words only: every term ends at a word boundary, and a stem that may go on says so with \w*
+// ("hiv" must not match "Hives"). PrEP is matched by its capitals, so "bowel prep" is not HIV.
 const SENSITIVE_HINTS = {
-  mental: /\b(depress|anxiety|bipolar|schizo|ptsd|adhd|ocd|panic|psychiat|therap|counsel|sertraline|fluoxetine|escitalopram|bupropion|lithium|quetiapine|suicid|eating disorder)/i,
-  reproductive: /\b(pregnan|ivf|fertility|miscarriage|abortion|contracept|birth control|iud|prenatal|obstetric)/i,
-  sexual: /\b(erectile|sildenafil|tadalafil|sexual)/i,
-  substance: /\b(alcohol use|opioid use|naloxone|buprenorphine|methadone|suboxone|rehab|addiction|substance)/i,
-  genetic: /\b(genetic|brca|gene test|23andme|ancestrydna|carrier screen|huntington|apoe|genome|dna test)/i,
-  hiv: /\b(hiv|prep\b|truvada|descovy|chlamydia|gonorrhea|syphilis|herpes|hpv|std|sti\b)/i,
+  mental: [/\b(depress(ion|ive|ed)|anxiety|bipolar|schizo\w*|ptsd|adhd|ocd|panic|psychiat\w*|psychotherap\w*|therap(y|ies|ist|ists)|counsel(l?ing|l?ors?)|sertraline|fluoxetine|escitalopram|bupropion|lithium|quetiapine|suicid\w*|eating disorders?)\b/i],
+  reproductive: [/\b(pregnan\w*|ivf|fertility|miscarriages?|abortions?|contracept\w*|birth control|iuds?|prenatal|obstetric\w*)\b/i],
+  sexual: [/\b(erectile|sildenafil|tadalafil|sexual\w*)\b/i],
+  substance: [/\b(alcohol use|opioid use|naloxone|buprenorphine|methadone|suboxone|rehab|(drug|alcohol|addiction) rehabilitation|addiction|substance (use|abuse|misuse))\b/i],
+  genetic: [/\b(genetic\w*|brca\w*|gene test\w*|23andme|ancestrydna|carrier screen\w*|huntington(['\u2019]?s)? (disease|chorea)|huntington['\u2019]s|apoe\w*|genomes?|dna test\w*)\b/i],
+  hiv: [/\b(hiv|truvada|descovy|chlamydia|gonorrhea|syphilis|herpes|hpv\w*|stds?|stis?|pre-exposure prophylaxis)\b/i, /\bPrEP\b/],
+};
+// Phrases with one of those words that are about something else; they are taken out before matching.
+const NOT_SENSITIVE = {
+  mental: /\b((physical|occupational|speech|respiratory|radiation|hormone|oxygen|iv|infusion|massage|vision|antibiotic|insulin|steroid|biologic|targeted|gene|light|laser|cpap|compression|wound|replacement|drug|medication) therap(y|ies|ist|ists)|(genetic|nutrition|nutritional|diet|dietary|lactation|cessation|financial) counsel\w*|(respiratory|st|marrow) depression|depressed (skull )?fracture|panic button|lithium (button )?batter(y|ies))\b/gi,
+  substance: /\b(cardiac|heart|pulmonary|lung|physical|stroke|knee|hip|shoulder|back|sports|injury) rehab\b/gi,
+  hiv: /\bherpes zoster\b/gi,
 };
 
 /** Suggest sensitivity labels from the words in a record (the person confirms them). */
 export function suggestSensitive(kind, data) {
   const text = Object.values(data || {}).filter((v) => typeof v === 'string').join(' ');
-  return Object.entries(SENSITIVE_HINTS).filter(([, re]) => re.test(text)).map(([k]) => k);
+  return Object.entries(SENSITIVE_HINTS).filter(([k, res]) => {
+    const t = NOT_SENSITIVE[k] ? text.replace(NOT_SENSITIVE[k], ' ') : text;
+    return res.some((re) => re.test(t));
+  }).map(([k]) => k);
 }
 
 const notes = { k: 'notes', label: 'Notes', type: 'textarea' };
