@@ -104,15 +104,22 @@ export async function view(app, space) {
         })))),
       h('div.actions', button('Start over', drawStart), button(`Import ${plural(result.records.length, 'record')}`, async () => {
         fill(root, spinner('Encrypting and saving…'));
+        const chosen = result.records.filter((x) => x.selected);
         let n = 0;
-        for (const r of result.records.filter((x) => x.selected)) {
-          const data = { ...r.data };
-          if (r.file) data.file = await space.saveFile(r.file.bytes, { name: r.file.name, type: r.file.type });
-          if (pk === 'person' && r.private !== false) { const s = suggestSensitive(r.kind, data); if (s.length) data.sensitive = s; }
-          await space.put(r.kind, data, undefined, r.file ? [data.file] : []);
-          n++;
+        try {
+          for (const r of chosen) {
+            const data = { ...r.data };
+            if (r.file) data.file = await space.saveFile(r.file.bytes, { name: r.file.name, type: r.file.type });
+            if (pk === 'person' && r.private !== false) { const s = suggestSensitive(r.kind, data); if (s.length) data.sensitive = s; }
+            await space.put(r.kind, data, undefined, r.file ? [data.file] : []);
+            n++;
+          }
+          if (missing.length && !otherPerson && fillBox.checked && await saveOverOk(space, 'profile')) await space.put('profile', { ...space.profile, ...Object.fromEntries(missing) }, 'profile');
+        } catch (err) { // the records saved before it stay; still held, so a redraw does not take the message away
+          fill(root, h('h1', 'Import records'), h('p.error', { role: 'alert' }, `Stopped after importing ${n} of ${plural(chosen.length, 'record')}: ${err.message}`),
+            h('div.actions', button('Start over', drawStart)));
+          return;
         }
-        if (missing.length && !otherPerson && fillBox.checked && await saveOverOk(space, 'profile')) await space.put('profile', { ...space.profile, ...Object.fromEntries(missing) }, 'profile');
         appState.hold = false;
         toast(`Imported ${plural(n, 'record')}`);
         go(`#/p/${space.id}/timeline`);

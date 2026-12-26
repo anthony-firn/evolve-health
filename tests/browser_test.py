@@ -543,20 +543,21 @@ def main():
             rosa.wait_for_selector('h1:has-text("Knee scan")')
             assert rosa.evaluate(chunks, pid) == kept + 1
             kept += 1
+            # an import that stops on its second document keeps the first and says so
+            shin = {'name': 'shin-scan.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-1.4 another invented sample scan'}
             rosa.goto(profile_url + '/import')
             with rosa.expect_file_chooser() as fc:
                 rosa.click('button:has-text("Choose files")')
-            fc.value.set_files(scan)
+            fc.value.set_files([scan, shin])
             rosa.wait_for_selector('text=Review the import')
-            rosa.evaluate(no_write, pid)
-            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then(({ app }) => {
-                const space = app.vault.space(id), put = space.put;
-                space.put = function (...a) { delete this.put; return put.apply(this, a).catch((err) => { window.__importFailed = true; throw err; }); };
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then((m) => {
+                const space = m.app.vault.space(id), save = space.saveFile;
+                let n = 0;
+                space.saveFile = async function (...a) { const file = await save.apply(this, a); if (++n === 2) { delete this.saveFile; this.canWrite = () => false; } return file; };
             })""", pid)
-            rosa.click('button:has-text("Import 1 record")')
-            rosa.wait_for_function("() => window.__importFailed")
-            assert rosa.evaluate(chunks, pid) == kept, 'the encrypted parts of an imported document that could not be written were kept'
-            errors[:] = [e for e in errors if 'You can view this profile but not change it' not in e]  # the import page leaves it uncaught
+            rosa.click('button:has-text("Import 2 records")')
+            expect(rosa.locator('.importer [role=alert]')).to_have_text('Stopped after importing 1 of 2 records: You can view this profile but not change it')
+            assert rosa.evaluate(chunks, pid) == kept + 1, 'the encrypted parts of the imported document that could not be written were not kept'
             rosa.evaluate(can_write, pid)
 
             # ---- adds a node, invites Sam ----
