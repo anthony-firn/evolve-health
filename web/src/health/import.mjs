@@ -5,7 +5,7 @@ import { resourcesFrom, fromResources } from './fhir.mjs';
 import { looksLikeShc, jwsList, decodeCard } from './shc.mjs';
 import { looksLikeCcda, fromCcda } from './ccda.mjs';
 import { isZip, readZip } from './zip.mjs';
-import { readRecord, TEXT_LIMIT } from './model.mjs';
+import { readRecord, TEXT_LIMIT, localDay } from './model.mjs';
 
 const DOC_TYPES = /^(application\/pdf|image\/)/;
 const SHORTENED = `Text past the first ${TEXT_LIMIT.toLocaleString('en-US')} characters of a field`;
@@ -39,7 +39,7 @@ export async function importFile({ name, type, bytes }, budget = { depth: 0, ent
     for (const x of r.records) { const data = fit(x.kind, x.data, result.skipped); if (data) result.records.push({ ...x, data }); }
     for (const [k, v] of Object.entries(r.skipped || {})) result.skipped[k] = (result.skipped[k] || 0) + v;
   };
-  const source = (extra = {}) => ({ type: extra.type || 'file', name, at: new Date().toISOString().slice(0, 10), ...extra });
+  const source = (extra = {}) => ({ type: extra.type || 'file', name, at: localDay(), ...extra });
 
   if (isZip(bytes)) {
     if (budget.depth >= 2) { result.notes.push(`${name}: not opened (an archive inside an archive inside an archive)`); return result; }
@@ -59,7 +59,7 @@ export async function importFile({ name, type, bytes }, budget = { depth: 0, ent
     return result;
   }
   if (DOC_TYPES.test(type)) {
-    result.records.push({ kind: 'document', data: { title: name.replace(/\.[^.]+$/, ''), type: type.startsWith('image/') ? 'X-ray or scan image' : 'Other', date: new Date().toISOString().slice(0, 10), source: source() }, file: { bytes, type, name } });
+    result.records.push({ kind: 'document', data: { title: name.replace(/\.[^.]+$/, ''), type: type.startsWith('image/') ? 'X-ray or scan image' : 'Other', date: localDay(), source: source() }, file: { bytes, type, name } });
     return result;
   }
   const text = fromUtf8(bytes).replace(/^﻿/, '');
@@ -73,7 +73,7 @@ export async function importFile({ name, type, bytes }, budget = { depth: 0, ent
   }
   if (looksLikeCcda(text)) {
     merge(fromCcda(text, source({ type: 'ccda' })));
-    result.records.push({ kind: 'document', data: { title: `Original record: ${name}`, type: 'Visit summary', date: new Date().toISOString().slice(0, 10), source: source({ type: 'ccda' }) }, file: { bytes, type: 'text/xml', name } });
+    result.records.push({ kind: 'document', data: { title: `Original record: ${name}`, type: 'Visit summary', date: localDay(), source: source({ type: 'ccda' }) }, file: { bytes, type: 'text/xml', name } });
     return result;
   }
   if (/^\s*[[{]/.test(text)) {

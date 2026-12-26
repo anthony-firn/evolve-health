@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import vm from 'node:vm';
 import { inlineType } from '../web/src/ui/dom.mjs';
-import { fmtDate, plural } from '../web/src/health/model.mjs';
+import { fmtDate, plural, localDay } from '../web/src/health/model.mjs';
+import { fromResources } from '../web/src/health/fhir.mjs';
 import { APP_CSP } from '../node/server.mjs';
 
 test('attachments open in a tab only as types that cannot run script', () => {
@@ -89,4 +90,29 @@ test('every date the interface shows goes through fmtDate, and counts are writte
   assert.equal(plural(0, 'record'), '0 records');
   assert.equal(plural(2, 'file'), '2 files');
   assert.equal(plural(3, 'entry', 'entries'), '3 entries');
+});
+
+test('"today" is the day where the person is, and a month or a year from an import is shown as given, in any time zone', () => {
+  const zone = process.env.TZ;
+  const month = (y, m) => new Date(y, m - 1, 15).toLocaleDateString(undefined, { year: 'numeric', month: 'short' });
+  try {
+    // 05:30 UTC on Dec 26 is the evening of Dec 25 in Los Angeles and the evening of Dec 26 in Auckland
+    for (const [tz, day] of [['America/Los_Angeles', '2026-12-25'], ['Pacific/Auckland', '2026-12-26']]) {
+      process.env.TZ = tz;
+      assert.equal(localDay(new Date('2026-12-26T05:30:00Z')), day, tz);
+      assert.equal(fmtDate('2019-03'), month(2019, 3), tz);
+      assert.equal(fmtDate('2019-01'), month(2019, 1), tz);
+      assert.equal(fmtDate('2019'), '2019', tz);
+      assert.equal(fmtDate('2019-03-01'), new Date(2019, 2, 1).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }), tz);
+      const { records } = fromResources([
+        { resourceType: 'Condition', code: { text: 'Asthma' }, onsetDateTime: '2019-03' },
+        { resourceType: 'Encounter', status: 'finished', period: { start: '2019' } },
+      ], { type: 'fhir' });
+      assert.equal(records.find((r) => r.kind === 'condition').data.onset, '2019-03', tz);
+      assert.equal(records.find((r) => r.kind === 'visit').data.date, '2019', tz);
+      assert.equal(fmtDate(records.find((r) => r.kind === 'visit').data.date, true), '2019', tz);
+    }
+  } finally {
+    if (zone === undefined) delete process.env.TZ; else process.env.TZ = zone;
+  }
 });

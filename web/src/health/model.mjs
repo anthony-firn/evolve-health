@@ -455,9 +455,22 @@ export const STALE_NOTICE = 'A newer change to this entry could not be read by t
 
 export function cap(s) { return s ? String(s)[0].toUpperCase() + String(s).slice(1).replace(/-/g, ' ') : ''; }
 
-/** Every date the app shows, one way ("Mar 14, 2026" in US English): a YYYY-MM-DD day, an ISO time or a timestamp. */
+const pad = (n) => String(n).padStart(2, '0');
+/** The day it is here, as YYYY-MM-DD (toISOString gives the day in UTC, which is tomorrow or yesterday for part of the day). */
+export const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+/** A year, or a month of a year, as imports may give a date ("2019", "2019-03"). */
+export const PARTIAL_DATE = /^\d{4}(-(0[1-9]|1[0-2]))?$/;
+
+/**
+ * Every date the app shows, one way ("Mar 14, 2026" in US English): a YYYY-MM-DD day, an ISO time or a timestamp.
+ * A month or a year alone is shown as just that ("Mar 2019", "2019"), never as a day.
+ */
 export function fmtDate(value, withTime = false) {
   if (!value) return '';
+  if (typeof value === 'string' && PARTIAL_DATE.test(value)) {
+    const [y, m] = value.split('-').map(Number);
+    return m ? new Date(y, m - 1, 1).toLocaleDateString(undefined, { year: 'numeric', month: 'short' }) : value;
+  }
   const day = typeof value === 'string' && value.length === 10;
   const d = new Date(day ? `${value}T12:00:00` : value);
   if (Number.isNaN(d.getTime())) return value;

@@ -3,7 +3,7 @@ import { h, icon, button, toast, confirmDialog, downloadBlob, inlineType } from 
 import { go } from '../main.mjs';
 import {
   KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, fmtDate, fmtSize, recordTitle, recordSub, recordDate,
-  isSensitive, isActive, timeline, searchRecords, cap, vitalText, unreadNotice, STALE_NOTICE,
+  isSensitive, isActive, timeline, searchRecords, cap, vitalText, unreadNotice, STALE_NOTICE, localDay,
 } from '../../health/model.mjs';
 import { ROLE_INFO } from '../../core/membership.mjs';
 import { avatar, profileLine } from './home.mjs';
@@ -11,7 +11,6 @@ import { visitDetail } from './visit.mjs';
 import { shareHistory } from './share.mjs';
 import { openMeta } from '../../core/membership.mjs';
 
-const today = () => new Date().toISOString().slice(0, 10);
 
 export async function view(app, space, section, arg, arg2, query) {
   const kind = space.membership.kind;
@@ -88,9 +87,9 @@ function overview(app, space) {
   const conditions = space.list('condition').filter(isActive);
   const contacts = space.list('contact');
   const vets = space.list('provider').filter((r) => isActive(r) && (kind === 'pet' ? /vet/i.test(r.data.role || '') : /primary/i.test(r.data.role || '')));
-  const upcoming = space.list('visit').filter((v) => v.data.status === 'planned' && (v.data.date || '') >= today()).sort((a, b) => (a.data.date > b.data.date ? 1 : -1));
-  const followUps = space.list('visit').filter((v) => v.data.followUp && v.data.followUp >= today()).sort((a, b) => (a.data.followUp > b.data.followUp ? 1 : -1));
-  const dueSoon = space.list('immunization').filter((r) => r.data.due && r.data.due <= new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10)).sort((a, b) => (a.data.due > b.data.due ? 1 : -1));
+  const upcoming = space.list('visit').filter((v) => v.data.status === 'planned' && (v.data.date || '') >= localDay()).sort((a, b) => (a.data.date > b.data.date ? 1 : -1));
+  const followUps = space.list('visit').filter((v) => v.data.followUp && v.data.followUp >= localDay()).sort((a, b) => (a.data.followUp > b.data.followUp ? 1 : -1));
+  const dueSoon = space.list('immunization').filter((r) => r.data.due && r.data.due <= localDay(new Date(Date.now() + 60 * 86400000))).sort((a, b) => (a.data.due > b.data.due ? 1 : -1));
   const recent = timeline(space).slice(0, 6);
 
   const chipList = (items, cls, text, sub) => (items.length ? h('ul.chip-list', items.map((r) => h('li', h('a', { class: cls, href: `${base}/r/${r.rid}` },

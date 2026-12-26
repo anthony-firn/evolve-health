@@ -2,7 +2,7 @@
 import { h, icon, button, field, toast, pickFiles, readFileBytes, confirmDialog } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
 import { addOptions } from './home.mjs';
-import { KINDS, PROFILE_FIELDS, SENSITIVE, unaskedSensitive, sensitiveWords, fmtSize, STALE_NOTICE } from '../../health/model.mjs';
+import { KINDS, PROFILE_FIELDS, SENSITIVE, unaskedSensitive, sensitiveWords, fmtSize, fmtDate, localDay, PARTIAL_DATE, STALE_NOTICE } from '../../health/model.mjs';
 
 /** Asks before saving over a newer change to `rid` that this version could not read; true to go ahead. */
 export async function saveOverOk(space, rid) {
@@ -46,7 +46,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
   for (const [k, v] of query) if (!(k in data)) data[k] = v;
   if (!existing && !data.date && meta.fields.some((f) => f.k === 'date')) {
     const f = meta.fields.find((x) => x.k === 'date');
-    data.date = f.type === 'datetime-local' ? new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : new Date().toISOString().slice(0, 10);
+    data.date = f.type === 'datetime-local' ? new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : localDay();
   }
 
   const rows = [];
@@ -66,7 +66,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
 
   const values = () => {
     const out = { ...data };
-    for (const [k, { f, el }] of controls) out[k] = readValue(f, el);
+    for (const [k, { f, el, keep }] of controls) { const v = readValue(f, el); out[k] = v === '' && keep ? keep : v; }
     return out;
   };
   const refresh = () => {
@@ -103,8 +103,11 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
       continue;
     }
     const el = control(f, data[f.k], pk, refresh);
-    controls.set(f.k, { f, el });
-    const wrap = field({ label: f.labelFor ? f.labelFor(data) : f.label + (f.required ? '' : '') }, el);
+    // A date input cannot show a month or a year alone (from an import): it stays as it is unless a day is chosen.
+    const keep = f.type?.startsWith('date') && PARTIAL_DATE.test(data[f.k] || '') ? data[f.k] : undefined;
+    if (keep) el.required = false;
+    controls.set(f.k, { f, el, keep });
+    const wrap = field({ label: f.labelFor ? f.labelFor(data) : f.label + (f.required ? '' : ''), hint: keep && `Recorded as ${fmtDate(keep)}. Leave it empty to keep that, or choose a day.` }, el);
     rows.push({ f, wrap });
   }
 

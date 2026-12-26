@@ -1,7 +1,7 @@
 // Home: every profile this account can open (its own, family members', pets', and shared ones).
 import { h, icon, button } from '../dom.mjs';
 import { go } from '../main.mjs';
-import { ageFrom, isActive } from '../../health/model.mjs';
+import { ageFrom, isActive, localDay } from '../../health/model.mjs';
 import { ROLE_INFO } from '../../core/membership.mjs';
 import { requestCard } from './access.mjs';
 import { whoCanSee } from './settings.mjs';
@@ -50,7 +50,7 @@ export async function view(app) {
         const s = p.space;
         const allergies = s.list('allergy').length;
         const meds = s.list('medication').filter(isActive).length;
-        const upcoming = s.list('visit').filter((v) => v.data.status === 'planned' && v.data.date >= new Date().toISOString().slice(0, 10)).length;
+        const upcoming = s.list('visit').filter((v) => v.data.status === 'planned' && v.data.date >= localDay()).length;
         return h('a.card.profile-card', { href: `#/p/${p.id}` },
           h('div.profile-card-head', avatar(s.profile, p.kind),
             h('div', h('strong', p.name), h('span.muted', profileLine(s.profile, p.kind) || (p.kind === 'pet' ? 'Pet' : 'Person')))),

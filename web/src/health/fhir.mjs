@@ -2,7 +2,7 @@
 // yet run through the HL7 FHIR validator); every resource is tagged as patient-provided (or
 // imported, with its source) and the Bundle carries the purpose of use (treatment) and a
 // no-redisclosure refrain, plus the id of the share it belongs to.
-import { VITAL_TYPES } from './model.mjs';
+import { VITAL_TYPES, PARTIAL_DATE } from './model.mjs';
 
 const TAG = 'https://evolvetech.dev/fhir/evolve-health';
 const LOINC = 'http://loinc.org';
@@ -344,6 +344,7 @@ const codes = (c) => (c?.coding || []).filter((x) => x.system && x.code).map(({ 
 const day = (v) => (typeof v === 'string' ? v.slice(0, 10) : '');
 function stamp(v) {
   if (typeof v !== 'string' || !v) return '';
+  if (PARTIAL_DATE.test(v)) return v; // a month or a year stays as given: no day or time is made up
   if (v.length <= 10) return `${v.slice(0, 10)}T09:00`;
   if (!/(Z|[+-]\d{2}:\d{2})$/.test(v)) return v.slice(0, 16);
   const d = new Date(v); // back to this device's local time for the form field
