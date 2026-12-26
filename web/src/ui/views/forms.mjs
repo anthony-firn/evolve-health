@@ -2,7 +2,7 @@
 import { h, icon, button, field, toast, pickFiles, readFileBytes, confirmDialog } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
 import { addOptions } from './home.mjs';
-import { KINDS, PROFILE_FIELDS, SENSITIVE, suggestSensitive, fmtSize, STALE_NOTICE } from '../../health/model.mjs';
+import { KINDS, PROFILE_FIELDS, SENSITIVE, unaskedSensitive, sensitiveWords, fmtSize, STALE_NOTICE } from '../../health/model.mjs';
 
 /** Asks before saving over a newer change to `rid` that this version could not read; true to go ahead. */
 export async function saveOverOk(space, rid) {
@@ -54,11 +54,13 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
   let newFile = null;
   let fileCleared = false;
   const sensitive = new Set(data.sensitive || []);
-  const dismissed = new Set(); // categories the person said this record is not about
+  const dismissed = new Set(); // words the person said are not private here, as "category:word"
   const sensitiveBoxes = new Map();
   const suggestion = h('p.hint.suggest', { 'aria-live': 'polite' });
-  // Suggested from the wording, and neither ticked nor turned down yet.
-  const pending = (v) => (pk === 'person' ? suggestSensitive(kind, v).filter((s) => !sensitive.has(s) && !dismissed.has(s)) : []);
+  // Suggested from the wording, and neither ticked nor set aside yet. "Not private" sets aside the words it was about,
+  // not the category, so a word written later asks again ("Hand therapy", then "started sertraline for depression").
+  const pending = (v) => (pk === 'person' ? unaskedSensitive(kind, v, sensitive, dismissed) : []);
+  const dismiss = (v, list) => { for (const w of sensitiveWords(kind, v)) if (list.includes(w.split(':')[0])) dismissed.add(w); };
   const mark = (list) => { for (const s of list) { sensitive.add(s); sensitiveBoxes.get(s).checked = true; } };
 
   const values = () => {
@@ -74,9 +76,12 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
       if (row.f.labelFor) row.wrap.querySelector('label').textContent = row.f.labelFor(v);
     }
     const found = pending(v);
+    // Rebuilt only when it changes: leaving a field refreshes too, and a button replaced on the way to a click loses the click.
+    if (suggestion.dataset.for === found.join()) return;
+    suggestion.dataset.for = found.join();
     suggestion.textContent = found.length ? `This may be about ${topics(found)}. ` : '';
     if (found.length) suggestion.append(button('Mark it private', () => { mark(found); refresh(); }, { small: true, iconName: 'lock' }),
-      button('Not private', () => { for (const s of found) dismissed.add(s); refresh(); }, { small: true, kind: 'ghost' }));
+      button('Not private', () => { dismiss(values(), found); refresh(); }, { small: true, kind: 'ghost' }));
   };
 
   for (const f of meta.fields) {
@@ -107,7 +112,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
     h('p.hint', 'Private records are never preselected when you share, whoever you share with. Use this for anything you want to keep tightly held.'),
     h('div.check-grid', Object.entries(SENSITIVE).map(([k, label]) => {
       const box = h('input', { type: 'checkbox', checked: sensitive.has(k) });
-      box.addEventListener('change', () => { if (box.checked) sensitive.add(k); else { sensitive.delete(k); dismissed.add(k); } refresh(); });
+      box.addEventListener('change', () => { if (box.checked) sensitive.add(k); else { sensitive.delete(k); dismiss(values(), [k]); } refresh(); });
       sensitiveBoxes.set(k, box);
       return h('label.check', box, ` ${label}`);
     })), suggestion) : null;
@@ -126,7 +131,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
         if (ask.length) {
           const yes = await askPrivate(ask);
           if (yes === undefined) return;
-          if (yes) mark(ask); else for (const s of ask) dismissed.add(s);
+          if (yes) mark(ask); else dismiss(out, ask);
           refresh();
         }
         out.sensitive = [...sensitive];
