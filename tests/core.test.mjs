@@ -2768,3 +2768,23 @@ test('a re-link confirmed while the owner moves the home node elsewhere does not
     for (const n of [A, B]) await n.close();
   }
 });
+
+test('a change made again on top of a newer document lets an error that is not about the document through', async () => {
+  const s = await ownerTwoDevices('Wes');
+  try {
+    const { gate, release } = gated();
+    let calls = 0, started;
+    const begun = new Promise((resolve) => { started = resolve; });
+    const changing = s.laptop.updateMembership(s.onLaptop, async (doc) => {
+      if (++calls === 2) throw new TypeError('a mistake in the change');
+      started();
+      await gate;
+      return doc;
+    });
+    await begun;
+    await s.phone.changeRole(s.profile, s.helper.session.acct, 'viewer');
+    await sync(s.laptop);
+    release();
+    await assert.rejects(changing, (err) => err instanceof TypeError && err.message === 'a mistake in the change');
+  } finally { for (const v of s.all) v.lock(); }
+});
