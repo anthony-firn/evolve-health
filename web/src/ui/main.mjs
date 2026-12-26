@@ -218,10 +218,13 @@ const removals = [];
 let offering = false;
 async function offerRemoval() {
   const s = app.vault.session;
+  // A removal queued for a profile this account no longer holds (deleted, or its access removed) is dropped.
+  const gone = (r) => r.acct === s?.acct && (!s.keyring.spaces[r.id] || Boolean(s.keyring.spaces[r.id].removed));
+  for (let i = removals.length; i--;) if (gone(removals[i])) removals.splice(i, 1);
   const removal = removals.find((r) => r.acct === s?.acct && app.vault.space(r.id) && !(r.closed?.session === s && r.closed.hash === location.hash));
   if (!removal || offering) return;
   const space = app.vault.space(removal.id);
-  const done = () => removals.splice(removals.indexOf(removal), 1);
+  const done = () => { const i = removals.indexOf(removal); if (i >= 0) removals.splice(i, 1); };
   let next = false;
   offering = true;
   try {
