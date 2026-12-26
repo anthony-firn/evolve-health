@@ -229,9 +229,11 @@ export async function visitDetail(app, space, r) {
 
 function highlightActions(space, r, x) {
   const append = (field) => async () => {
-    const d = structuredClone(space.get(r.rid).data);
+    const saved = space.get(r.rid).data;
+    const d = structuredClone(saved);
     d[field] = [d[field], x.text].filter(Boolean).join('\n');
-    await saveVisit(space, d, r.rid, field === 'instructions' ? 'Added to instructions' : 'Added to the summary');
+    // The sentence is new outside the transcript: it asks again even when the transcript was answered "Not private".
+    await saveVisit(space, d, r.rid, field === 'instructions' ? 'Added to instructions' : 'Added to the summary', sensitiveWords('visit', { ...saved, transcript: [] }));
   };
   const out = [];
   if (x.type === 'medication') out.push(button('Add medicine', () => go(`#/p/${space.id}/new/medication?notes=${encodeURIComponent(`From appointment on ${fmtDate(r.data.date)}: “${x.text}”`)}&prescriber=${encodeURIComponent(r.data.provider || '')}`), { small: true, iconName: 'pill' }));

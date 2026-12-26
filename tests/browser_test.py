@@ -252,6 +252,16 @@ def main():
             expect(rosa.locator('dialog')).to_contain_text('It may be about HIV and STIs.')
             rosa.click('dialog button:has-text("Not private")')
             expect(rosa.locator('.transcript')).to_contain_text('Take 2 tablets of Truvada')
+            # and so does one of its sentences added to the summary: closed, nothing is added
+            highlight = rosa.locator('.highlight:has-text("Truvada")')
+            highlight.locator('button:has-text("Add to summary")').click()
+            expect(rosa.locator('dialog')).to_contain_text('It may be about HIV and STIs.')
+            rosa.keyboard.press('Escape')
+            expect(rosa.locator('dialog')).to_have_count(0)
+            assert 'summary' not in rosa.evaluate("(id) => import('./src/ui/main.mjs').then(({ app }) => app.vault.space(id).list('visit').find((v) => v.data.type === 'Therapy or counseling').data)", pid)
+            highlight.locator('button:has-text("Add to summary")').click()
+            rosa.click('dialog button:has-text("Not private")')
+            expect(rosa.locator('.panel:has(h2:has-text("What they said"))')).to_contain_text('Take 2 tablets of Truvada')
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')
