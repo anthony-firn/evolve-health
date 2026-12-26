@@ -5,12 +5,12 @@ import { passphraseStrength, unlock as unlockRecord } from '../../core/account.m
 import { nodeLabel, BROWSER_NODE } from '../../core/sync.mjs';
 import { toBundle } from '../../health/fhir.mjs';
 
-/** Who can see the records and the way to erase them, where people look for it: the home screen and the badge's page. */
+/** Who can see the records and the way to erase this browser's copy, where people look for it: the home screen and the badge's page. */
 export const whoCanSee = () => h('p.notice', icon('lock', { size: 16 }), h('span',
   'Your records open with your passphrase on this device. Other people see them only if you, or someone you gave access to a profile, invites them or shares records with them. '
     + 'Anyone holding a share, with its PIN or code if it has one, can open it. A profile someone else shares with you is open to everyone who has access to it. '
     + 'Sync nodes keep encrypted copies they cannot read. ',
-  h('a', { href: '#/settings/erase' }, 'How to erase everything')));
+  h('a', { href: '#/settings/erase' }, 'Erase the copy in this browser')));
 
 export async function view(app, section) {
   const vault = app.vault;
@@ -51,8 +51,15 @@ function accountSection(vault, kr, toErase) {
         current.value = next.value = '';
         toast('Passphrase changed. Other devices will ask for the new one.');
       }, { iconName: 'key' })),
-    h('section.panel.danger-zone', h('h2', { id: 'erase', tabindex: '-1', autofocus: toErase }, 'This browser'),
+    h('section.panel.danger-zone', h('h2', { id: 'erase', tabindex: '-1', autofocus: toErase }, 'Erase the copy in this browser'),
       h('p', 'Removing your vault from this browser erases its local copy. If you use a sync node, you can sign in again with your Emergency Kit.'),
+      h('p', 'It does not remove:'),
+      h('ul',
+        h('li', 'Encrypted copies on your sync nodes. Delete this profile, on the details page of a profile you own, deletes it from your sync nodes too. A node you only stop using, under ',
+          h('a', { href: '#/settings/sync' }, 'Sync and devices'), ', keeps its copy until its operator deletes it.'),
+        h('li', 'Your vault on your other devices. Remove it on each of them, on this page.'),
+        h('li', 'The access you gave other people. Remove them under People with access in each profile. What their devices already copied stays with them.'),
+        h('li', 'Shares you made. Withdraw hosted shares under Shared with professionals in each profile. Self-contained links and files cannot be withdrawn, only expire, and paper does not expire.')),
       h('div.row',
         button('Remove my vault from this browser', async () => {
           if (await confirmDialog('Remove your vault from this browser?', [vault.nodesInUse().filter((n) => n !== BROWSER_NODE).length ? 'Your sync nodes keep their encrypted copies.' : 'You have no sync node: unless you have a backup, this deletes your records permanently.'], { ok: 'Remove', danger: true })) {

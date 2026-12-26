@@ -107,8 +107,10 @@ def main():
             rosa.wait_for_selector('.add-card')
             # the home screen says who can see the records and leads to the erase control
             expect(rosa.locator('.notice')).to_contain_text('Your records open with your passphrase on this device. Other people see them only if you, or someone you gave access to a profile, invites them')
-            rosa.click('text=How to erase everything')
+            rosa.click('text=Erase the copy in this browser')
             expect(rosa.locator('#erase')).to_be_focused()
+            expect(rosa.locator('.danger-zone')).to_contain_text('It does not remove:')
+            expect(rosa.locator('.danger-zone')).to_contain_text('Shares you made. Withdraw hosted shares')
             expect(rosa.locator('button:has-text("Erase everything in this browser")')).to_be_visible()
             expect(rosa.get_by_role('textbox', name='Your name')).to_have_value('Rosa')
             rosa.goto(base + '#/')
