@@ -1144,14 +1144,21 @@ export class Vault {
    * During sync with the home node on the owner's device: a document naming its home node by address only gets the
    * node's id (`homeId`, by which the node knows it is home), as an ordinary change; it is missing when the node did
    * not answer `/v1/info` at the change that named it. Only once a newer app wrote `home`: a profile an older app
-   * still changes stays as it is. Tried every few minutes at most.
+   * still changes stays as it is. Tried every few minutes at most, and only with the id the node gives now, never one
+   * another of the profile's nodes gives (see relinkHome): no answer, and nothing changes.
    */
   async nameHome(space, url) {
     const doc = space.membership;
     if (doc.owner !== this.session.acct || doc.home !== url || doc.homeId !== undefined) return;
     if (Date.now() - (this.homeNamed.get(space.id) || 0) < KEM_RETRY_MS) return;
     this.homeNamed.set(space.id, Date.now());
-    if (await this.nodeId(url)) await this.updateMembership(space, (d) => d, { retry: false }).catch(() => {}); // prepareMembership names it
+    const id = await this.nodeId(url);
+    if (!id) return;
+    for (const n of doc.nodes) if (n !== url && await this.nodeId(n) === id) return;
+    await this.updateMembership(space, (d) => {
+      if (d.home !== url || d.homeId !== undefined) throw new MembershipError('conflict'); // changed meanwhile
+      return { ...d, homeId: id };
+    }, { retry: false }).catch(() => {});
   }
 
   /** During sync on the owner's or a manager's device: the key upgrade, as soon as nobody is waiting. */

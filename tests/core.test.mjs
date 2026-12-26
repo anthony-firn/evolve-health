@@ -3070,3 +3070,33 @@ for (const [what, make, made] of [
     }));
   });
 }
+
+// The home node answers /v1/info once and then not, or gives the id of another of the profile's nodes.
+for (const [what, answer, named] of [
+  ['answers its id once', (ids) => { let n = 0; return (u) => (u === url && n++ === 0 ? ids.get(url) : undefined); }, true],
+  ['gives another node\u2019s id', (ids, url2) => (u) => (u === url ? ids.get(url2) : ids.get(u)), false],
+]) {
+  test(`naming the home node by id at sync, when it ${what}, makes ${named ? 'one change, with that id' : 'no change'}`, async () => {
+    await withSecondNode(async (url2) => {
+      const owner = await account('Rio');
+      quiet(owner);
+      try {
+        await owner.addNode(url);
+        await owner.addNode(url2);
+        const profile = await owner.createProfile({ kind: 'person', name: 'Rio' });
+        await sync(owner);
+        const ids = new Map([[url, await owner.nodeId(url)], [url2, await owner.nodeId(url2)]]);
+        const doc = { ...structuredClone(profile.membership), version: profile.membership.version + 1 };
+        delete doc.homeId;
+        await owner.client(url).request('PUT', `/v1/spaces/${profile.id}?base=${profile.membership.sig}`, { session: owner.session, body: await signMembership(owner.session, doc) });
+        const give = answer(ids, url2);
+        owner.nodeId = async (u) => give(u);
+        await owner.syncAll();
+        await owner.syncAll();
+        assert.equal(profile.membership.homeId, named ? ids.get(url) : undefined);
+        assert.equal(profile.membership.version, doc.version + (named ? 1 : 0));
+        assert.equal((await docAt(owner, url, profile.id)).sig, profile.membership.sig);
+      } finally { owner.lock(); }
+    });
+  });
+}
