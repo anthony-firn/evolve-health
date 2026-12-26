@@ -340,12 +340,35 @@ def main():
                 app.vault.emit('undone');
             })""", pid)
             expect(rosa.locator('dialog')).to_contain_text('A removal did not hold')
-            rosa.evaluate("import('./src/ui/main.mjs').then((m) => m.lockNow())")
-            expect(rosa.locator('dialog')).to_have_count(0)
-            rosa.fill('input[autocomplete=current-password]', PASS_ROSA)
-            rosa.click('button:has-text("Unlock")')
-            expect(rosa.locator('dialog')).to_contain_text('A removal did not hold', timeout=60000)
+            # A background redraw (sync, the lock itself) is forced into each order with a page's own draw: before
+            # it, during it and after it. The passphrase field the lock screen focused keeps what is typed, and the
+            # first page after unlocking offers the removal again.
+            on_main = lambda body: "() => import('./src/ui/main.mjs').then(async (m) => { const nav = () => { m.app.hold = false; return m.render(); }; " + body + " })"
+            passphrase = rosa.locator('input[autocomplete=current-password]')
+            for lock, first in [
+                ('m.lockNow(); await nav(); await m.render({ keepScroll: true });', 'await nav(); await m.render({ keepScroll: true });'),
+                ('m.lockNow(); await Promise.all([nav(), m.render({ keepScroll: true })]);', 'await Promise.all([nav(), m.render({ keepScroll: true })]);'),
+                ('const bg = m.render({ keepScroll: true }); m.lockNow(); await bg;', 'const bg = m.render({ keepScroll: true }); await nav(); await bg;'),
+            ]:
+                rosa.evaluate(on_main(lock))
+                expect(rosa.locator('dialog')).to_have_count(0)
+                expect(passphrase).to_be_focused()
+                rosa.keyboard.type(PASS_ROSA)
+                expect(passphrase).to_have_value(PASS_ROSA)
+                # the first draws once the vault is open, ahead of the unlock button's own
+                rosa.evaluate(on_main('const unlock = m.app.vault.unlock; m.app.vault.unlock = async function (...a) { delete this.unlock; const s = await unlock.apply(this, a); ' + first + ' return s; };'))
+                rosa.click('button:has-text("Unlock")')
+                expect(rosa.locator('dialog')).to_contain_text('A removal did not hold')
+                rosa.keyboard.press('Escape')
+                expect(rosa.locator('dialog')).to_have_count(0)
+            rosa.goto(profile_url + '/access')
+            expect(rosa.locator('dialog')).to_contain_text('A removal did not hold')
             rosa.click('dialog button:has-text("Cancel")')
+            rosa.wait_for_selector('.member:has-text("Sam")')
+            # a background redraw that starts while a page's own draw is on its way does not take its place
+            rosa.evaluate(on_main(f"history.replaceState(null, '', '#/p/{pid}/new/medication'); await Promise.all([nav(), m.render({{ keepScroll: true }})]);"))
+            expect(rosa.locator('h1:has-text("Add medication")')).to_be_visible()
+            expect(rosa.locator('#view [autofocus]')).to_be_focused()
             rosa.goto(profile_url + '/access')
             rosa.wait_for_selector('.member:has-text("Sam")')
             expect(rosa.locator('dialog')).to_have_count(0)

@@ -38,6 +38,8 @@ function route() {
 
 let renderToken = 0;
 let renderQueued = false;
+let navigating = 0; // the token of a navigation draw on its way
+let redrawAfter = false; // a background redraw was asked for while it was
 
 export function scheduleRender() {
   if (renderQueued || app.hold) return;
@@ -45,8 +47,23 @@ export function scheduleRender() {
   requestAnimationFrame(() => { renderQueued = false; if (!app.hold) render({ keepScroll: true }); });
 }
 
+// A background redraw (keepScroll: sync and other changes) never takes the place of a navigation draw on its way: it
+// waits for it, then draws. It never redraws a locked screen either: nothing changes in the background while locked,
+// and a second draw of the lock screen would take away the passphrase field its own draw focused.
 export async function render({ keepScroll = false } = {}) {
+  if (keepScroll && !app.vault.session) return;
+  if (keepScroll && navigating) { redrawAfter = true; return; }
   const token = ++renderToken;
+  if (!keepScroll) navigating = token;
+  try { await draw(token, keepScroll); } finally {
+    if (navigating === token) {
+      navigating = 0;
+      if (redrawAfter) { redrawAfter = false; scheduleRender(); }
+    }
+  }
+}
+
+async function draw(token, keepScroll) {
   const v = await loadViews();
   const { parts, query } = route();
   const vault = app.vault;
@@ -171,7 +188,7 @@ export function bindVault() {
 
 // A removal made at the same moment as another change did not hold (Vault.applyMembership): offer to make it again.
 // The offer stays until it is answered: closed by a lock, a page change or Escape, it comes back on another page or
-// after unlocking (any draw can be the one that offers it: a background redraw can take the place of the page's own).
+// after unlocking (every draw offers it: the first after unlocking can be a background redraw that landed first).
 let removal = null;
 let offering = false;
 async function offerRemoval() {

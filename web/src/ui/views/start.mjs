@@ -119,7 +119,6 @@ function createView() {
 function unlockView(account, count) {
   if (!account) return h('div.page', h('p', 'That vault is not on this device.'), button('Back', () => go('#/welcome')));
   const pass = h('input', { type: 'password', autocomplete: 'current-password', required: true, autofocus: true });
-  pass.addEventListener('input', () => { app.hold = true; }); // the lock screen is redrawn as it opens: keep what was typed
   const error = h('p.error', { role: 'alert' });
   const form = h('form.page.narrow.stack', {
     onSubmit: async (e) => {
