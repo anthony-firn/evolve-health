@@ -40,18 +40,27 @@ let renderToken = 0;
 let renderQueued = false;
 let navigating = 0; // the token of a navigation draw on its way
 let redrawAfter = false; // a background redraw was asked for while it was
+let shownLocked = false; // the page on screen was drawn with the vault locked
+const lockedUnder = () => !app.vault.session && !shownLocked; // a page drawn unlocked is still up over a locked vault
 
 export function scheduleRender() {
-  if (renderQueued || app.hold) return;
+  if (renderQueued || (app.hold && !lockedUnder())) return;
   renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; if (!app.hold) render({ keepScroll: true }); });
+  requestAnimationFrame(() => { renderQueued = false; if (!app.hold || lockedUnder()) render({ keepScroll: true }); });
 }
 
 // A background redraw (keepScroll: sync and other changes) never takes the place of a navigation draw on its way: it
 // waits for it, then draws. It never redraws a locked screen either: nothing changes in the background while locked,
-// and a second draw of the lock screen would take away the passphrase field its own draw focused.
+// and a second draw of the lock screen would take away the passphrase field its own draw focused. But when the vault
+// locks under a page drawn unlocked and nothing has replaced it, the redraw replaces it, as a navigation
+// does, whether or not the page holds redraws: a lock never leaves records on screen.
 export async function render({ keepScroll = false } = {}) {
-  if (keepScroll && !app.vault.session) return;
+  if (keepScroll && !app.vault.session) {
+    if (shownLocked) return;
+    closeDialogs();
+    app.hold = false;
+    keepScroll = false;
+  }
   if (keepScroll && navigating) { redrawAfter = true; return; }
   const token = ++renderToken;
   if (!keepScroll) navigating = token;
@@ -67,9 +76,10 @@ async function draw(token, keepScroll) {
   const v = await loadViews();
   const { parts, query } = route();
   const vault = app.vault;
+  const locked = !vault.session;
   let node;
   try {
-    if (!vault.session) {
+    if (locked) {
       node = await v.start.view(app, parts, query);
     } else if (parts[0] === 'p' && parts[1]) {
       const space = vault.space(parts[1]);
@@ -99,6 +109,7 @@ async function draw(token, keepScroll) {
   const scroll = window.scrollY;
   const main = document.getElementById('view');
   fill(main, node);
+  shownLocked = locked;
   renderChrome();
   if (keepScroll) window.scrollTo(0, scroll); else window.scrollTo(0, 0);
   if (!keepScroll) main.querySelector('[autofocus]')?.focus();

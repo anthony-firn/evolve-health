@@ -132,6 +132,7 @@ def main():
             rosa.click('button:has-text("Save")')
             rosa.wait_for_selector('h1:has-text("Sulfa drugs")')
             assert rosa.locator('.callout.private').count() == 0, 'an allergy with hives was marked private'
+            sulfa_page = rosa.url
             profile_url = rosa.url.split('/r/')[0]
             pid = profile_url.split('#/p/')[1]
             # a record about a private topic is marked private only when she says so
@@ -369,6 +370,18 @@ def main():
             rosa.evaluate(on_main(f"history.replaceState(null, '', '#/p/{pid}/new/medication'); await Promise.all([nav(), m.render({{ keepScroll: true }})]);"))
             expect(rosa.locator('h1:has-text("Add medication")')).to_be_visible()
             expect(rosa.locator('#view [autofocus]')).to_be_focused()
+            # a lock that does not navigate (one that fails on its way, or any other caller) still takes the record off
+            # the screen and leaves the lock screen ready to type in, also from a page that holds redraws
+            for page in [sulfa_page, sulfa_page.replace('/r/', '/edit/')]:
+                rosa.goto(page)
+                rosa.wait_for_selector('h1:has-text("Sulfa drugs"), form.record-form')
+                rosa.evaluate("import('./src/ui/main.mjs').then(({ app }) => app.vault.lock())")
+                expect(passphrase).to_be_focused()
+                expect(rosa.locator('#view')).not_to_contain_text('Sulfa drugs')
+                expect(rosa.locator('form.record-form')).to_have_count(0)
+                rosa.keyboard.type(PASS_ROSA)
+                rosa.click('button:has-text("Unlock")')
+                rosa.wait_for_selector('button[aria-label=Lock]')
             rosa.goto(profile_url + '/access')
             rosa.wait_for_selector('.member:has-text("Sam")')
             expect(rosa.locator('dialog')).to_have_count(0)
