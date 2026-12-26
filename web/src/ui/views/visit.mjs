@@ -9,7 +9,10 @@ import { saveOverOk, askPrivate, newRecord } from './forms.mjs';
 
 const MARKS = [['medication', 'Medicine', 'pill'], ['instruction', 'Instruction', 'note'], ['followup', 'Follow-up', 'calendar'], ['question', 'Question', 'chat'], ['important', 'Important', 'flag']];
 const CONSENT = 'Everyone in the conversation agreed to be recorded.';
-let unsaved = null; // a recording whose save the person left the page during: the record page shows it again
+// A recording whose save the person left the page during: its page shows it again, on every draw (two renders can
+// run when the page changes back), until that page is left.
+let unsaved = null;
+addEventListener('hashchange', () => { if (unsaved?.at !== location.hash) unsaved = null; });
 
 /**
  * Save a change to an appointment; a save that fails says why and changes nothing. As an edit does, it first asks
@@ -31,7 +34,7 @@ export async function recorder(app, space, rid) {
   if (!space.canWrite()) return h('div', h('h1', 'View only'), h('p', 'You can view this profile but not add recordings.'));
   const existing = rid ? space.get(rid) : null;
   let root = h('div.page-inner.recorder');
-  if (unsaved?.space === space.id) { appState.hold = true; const show = unsaved.show; unsaved = null; return show(root); }
+  if (unsaved?.at === location.hash) { appState.hold = true; return unsaved.show(root); }
   const providers = space.list('provider').map((p) => p.data.name);
   const setup = { type: existing?.data.type || VISIT_TYPES[pk][0], provider: existing?.data.provider || '', reason: existing?.data.reason || '' };
   appState.hold = true;
@@ -138,7 +141,7 @@ export async function recorder(app, space, rid) {
           go(`#/p/${space.id}/r/${id}`);
         } catch (err) { // the audio is still here: save it again, or keep a copy
           if (location.hash !== here && app.vault.session) { // left the page while it asked: go back to the recording
-            unsaved = { space: space.id, show: (page) => { root = page; notSaved(err.message); return root; } };
+            unsaved = { at: here, show: (page) => { root = page; notSaved(err.message); return root; } };
             go(here);
           } else notSaved(err.message); // after a lock nothing is kept
         } finally { appState.recording = false; }
