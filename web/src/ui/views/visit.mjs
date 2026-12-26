@@ -174,10 +174,11 @@ export async function recorder(app, space, rid) {
           toast('Recording saved and encrypted');
           go(`#/p/${space.id}/r/${id}`);
         } catch (err) { // the audio is still here: save it again, or keep a copy
-          if (location.hash !== here && app.vault.session) { // left the page while it asked: go back to the recording
+          if (!open()) return; // after a lock nothing is kept, even once unlocked again
+          if (location.hash !== here) { // left the page while it asked: go back to the recording
             unsaved = { at: here, show: (page) => { root = page; notSaved(err.message); return root; } };
             go(here);
-          } else notSaved(err.message); // after a lock nothing is kept
+          } else notSaved(err.message);
         } finally { appState.recording = false; }
       };
       await store();

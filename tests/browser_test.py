@@ -465,6 +465,26 @@ def main():
             rosa.wait_for_selector('.highlight')
             rosa.goto(profile_url + '/new/medication')
             expect(rosa.get_by_label('Notes')).to_have_value('')
+            # a recording that fails to save after a lock and a new unlock does not come back
+            def record_visit():  # an eye doctor visit: Sam's "Primary care" appointment is looked up by its kind later
+                rosa.goto(profile_url + '/record')
+                rosa.select_option('.form-grid select', 'Eye doctor')
+                rosa.check('.consent input[type=checkbox]')
+                rosa.click('button:has-text("Start recording")')
+                rosa.wait_for_selector('text=Mark a moment')
+                rosa.wait_for_timeout(1200)
+            def settled():  # the hash once every step already due has run
+                return rosa.evaluate("() => new Promise((done) => setTimeout(() => done(location.hash), 0))")
+            record_visit()
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then((m) => {
+                const space = m.app.vault.space(id);
+                space.saveFile = async function () { delete this.saveFile; m.lockNow(); await new Promise((go) => { window.__fail = go; }); throw new Error('The disk is full.'); };
+            })""", pid)
+            rosa.click('button:has-text("Stop and save")')
+            unlock_rosa()
+            rosa.evaluate("() => window.__fail()")
+            assert settled() == '#/', 'a recording from before the lock came back after a new unlock'
+            expect(rosa.locator('button:has-text("Download the recording")')).to_have_count(0)
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')
