@@ -105,7 +105,7 @@ export async function view(app, space) {
       h('div.actions', button('Start over', drawStart), button(`Import ${plural(result.records.length, 'record')}`, async () => {
         fill(root, spinner('Encrypting and saving…'));
         const chosen = result.records.filter((x) => x.selected);
-        let n = 0;
+        let n = 0, filling = false;
         try {
           for (const r of chosen) {
             const data = { ...r.data };
@@ -114,10 +114,12 @@ export async function view(app, space) {
             await space.put(r.kind, data, undefined, r.file ? [data.file] : []);
             n++;
           }
+          filling = true;
           if (missing.length && !otherPerson && fillBox.checked && await saveOverOk(space, 'profile')) await space.put('profile', { ...space.profile, ...Object.fromEntries(missing) }, 'profile');
         } catch (err) { // the records saved before it stay; still held, so a redraw does not take the message away
-          fill(root, h('h1', 'Import records'), h('p.error', { role: 'alert' }, `Stopped after importing ${n} of ${plural(chosen.length, 'record')}: ${err.message}`),
-            h('div.actions', button('Start over', drawStart)));
+          const said = filling ? `Imported ${plural(n, 'record')}, but the missing profile details were not filled in: ${err.message}`
+            : `Stopped after importing ${n} of ${plural(chosen.length, 'record')}: ${err.message}`;
+          fill(root, h('h1', 'Import records'), h('p.error', { role: 'alert' }, said), h('div.actions', button('Start over', drawStart)));
           return;
         }
         appState.hold = false;

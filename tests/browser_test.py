@@ -559,6 +559,21 @@ def main():
             expect(rosa.locator('.importer [role=alert]')).to_have_text('Stopped after importing 1 of 2 records: You can view this profile but not change it')
             assert rosa.evaluate(chunks, pid) == kept + 1, 'the encrypted parts of the imported document that could not be written were not kept'
             rosa.evaluate(can_write, pid)
+            # one that saved its records but not the missing profile details says that
+            rosa.click('.importer button:has-text("Start over")')
+            rosa.fill('.importer textarea', json.dumps({'resourceType': 'Bundle', 'type': 'collection', 'entry': [
+                {'resource': {'resourceType': 'Patient', 'gender': 'female'}},
+                {'resource': {'resourceType': 'Condition', 'code': {'text': 'Mild tinnitus'}}}]}))
+            rosa.click('button:has-text("Read pasted text")')
+            rosa.wait_for_selector('text=Review the import')
+            expect(rosa.locator('.importer label.check:has-text("Fill in missing")')).to_contain_text('Sex: female')
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then(({ app }) => {
+                const space = app.vault.space(id), put = space.put;
+                space.put = function (kind, ...a) { if (kind === 'profile') { delete this.put; this.canWrite = () => false; } return put.call(this, kind, ...a); };
+            })""", pid)
+            rosa.click('button:has-text("Import 1 record")')
+            expect(rosa.locator('.importer [role=alert]')).to_have_text('Imported 1 record, but the missing profile details were not filled in: You can view this profile but not change it')
+            rosa.evaluate(can_write, pid)
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')
