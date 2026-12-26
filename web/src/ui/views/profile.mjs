@@ -1,11 +1,12 @@
 // A profile: overview with the emergency card, the timeline, lists by kind and record details.
-import { h, icon, button, toast, confirmDialog, downloadBlob, inlineType } from '../dom.mjs';
+import { h, icon, button, toast, confirmDialog, modal, downloadBlob, inlineType } from '../dom.mjs';
 import { go } from '../main.mjs';
 import {
   KINDS, ORDER, pluralFor, PROFILE_FIELDS, SENSITIVE, fmtDate, fmtSize, recordTitle, recordSub, recordDate,
   isSensitive, isActive, timeline, searchRecords, cap, vitalText, unreadNotice, STALE_NOTICE, localDay,
 } from '../../health/model.mjs';
 import { ROLE_INFO } from '../../core/membership.mjs';
+import { nodeLabel } from '../../core/sync.mjs';
 import { avatar, profileLine } from './home.mjs';
 import { visitDetail } from './visit.mjs';
 import { shareHistory } from './share.mjs';
@@ -196,11 +197,15 @@ function aboutView(appState, space) {
     h('div.list-head', h('h1', kind === 'pet' ? 'Pet details' : 'Profile details'), space.canWrite() ? button('Edit', () => go(`#/p/${space.id}/edit/profile`), { iconName: 'edit' }) : null),
     h('dl.details', PROFILE_FIELDS[kind].filter((f) => p[f.k]).map((f) => [h('dt', f.label), h('dd', f.type === 'date' ? fmtDate(p[f.k]) : f.options ? (f.options.find((o) => o.value === p[f.k])?.label || p[f.k]) : p[f.k])])),
     space.role === 'owner' ? h('section.panel.danger-zone', h('h2', 'Delete this profile'),
-      h('p', 'Deletes every record, file and recording in this profile from this device and from your sync nodes, and ends everyone’s access. People you gave access to may still have copies on their devices.'),
+      h('p', 'Deletes every record, file and recording in this profile from this device, asks your sync nodes to delete their copies, and ends everyone\u2019s access. People you gave access to may still have copies on their devices.'),
       button('Delete profile', async () => {
         if (await confirmDialog(`Delete ${p.name || 'this profile'}?`, 'This cannot be undone.', { ok: 'Delete everything', danger: true })) {
-          await appState.vault.removeProfile(space.id);
-          toast('Profile deleted');
+          const kept = await appState.vault.removeProfile(space.id);
+          if (kept.length) {
+            await modal((close) => h('div.dialog-body', h('h2', 'Deleted here, not on every sync node'),
+              h('p', `${kept.map(nodeLabel).join(', ')} did not confirm deleting ${p.name || 'this profile'}. ${kept.length > 1 ? 'They keep encrypted copies they cannot read until their operators delete them.' : 'It keeps an encrypted copy it cannot read until its operator deletes it.'}`),
+              h('div.actions', button('OK', () => close(), { kind: 'primary' }))));
+          } else toast('Profile deleted');
           go('#/');
         }
       }, { kind: 'danger', iconName: 'trash' })) : null);

@@ -349,19 +349,21 @@ export class Vault {
     return space;
   }
 
-  /** Remove a profile from this account. Owners also delete it from their nodes. */
+  /** Remove a profile from this account. Owners also ask their nodes to delete it: returns the nodes that did not confirm. */
   async removeProfile(id) {
     const space = this.spaces.get(id);
     const entry = this.keyring.spaces[id];
+    const kept = [];
     if (space?.membership.owner === this.session.acct) {
       for (const url of space.membership.nodes || []) {
-        try { await this.client(url).request('DELETE', `/v1/spaces/${id}`, { session: this.session }); } catch { /* best effort */ }
+        try { await this.client(url).request('DELETE', `/v1/spaces/${id}`, { session: this.session }); } catch { kept.push(url); }
       }
     }
     if (entry) entry.removed = true, entry.removedAt = Date.now();
     this.spaces.delete(id);
     await this.db.deleteSpace(id);
     await this.persistKeyring();
+    return kept;
   }
 
   // ---- storage nodes ----

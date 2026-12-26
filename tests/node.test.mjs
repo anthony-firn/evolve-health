@@ -641,7 +641,7 @@ test('managers can add helpers but not other managers; owners can', async () => 
   await assert.rejects(mgr.updateMembership(asManager, () => doc), /not allowed/);
 });
 
-test('owners can erase a profile from the node', async () => {
+test('owners can erase a profile from the node, and learn which nodes did not confirm', async () => {
   const { url, dir } = await node();
   const v = await person('Lu');
   await v.addNode(url);
@@ -650,9 +650,16 @@ test('owners can erase a profile from the node', async () => {
   await space.saveFile(new Uint8Array([1, 2, 3]));
   await v.syncAll();
   assert.ok((await readdir(join(dir, 'ops'))).includes(space.id));
-  await v.removeProfile(space.id);
+  assert.deepEqual(await v.removeProfile(space.id), []);
   for (const area of ['ops', 'opid', 'blob']) assert.deepEqual(await readdir(join(dir, area, space.id)).catch(() => []), []);
   await assert.rejects(v.client(url).request('GET', `/v1/spaces/${space.id}`, { session: v.session }), /Unknown profile/);
+  const gone = await node();
+  await v.addNode(gone.url);
+  const other = await v.createProfile({ kind: 'pet', name: 'Tofu', species: 'Dog' });
+  await v.syncAll();
+  gone.server.closeAllConnections();
+  gone.server.close();
+  assert.deepEqual(await v.removeProfile(other.id), [gone.url]);
 });
 
 test('signed requests expire and cannot be moved to another path', async () => {
