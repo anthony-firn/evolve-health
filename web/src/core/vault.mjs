@@ -11,6 +11,8 @@ import {
 import { NodeClient, NodeError, normalizeNodeUrl, onRelayChange, nodeLabel } from './sync.mjs';
 
 const INVITE_DAYS = 7;
+/** The most a node's answer with an account's sealed keyring can take: nodes keep keyrings of up to 2 MiB. */
+const HEADER_BYTES = 2 * 1024 * 1024 + 64 * 1024;
 /** How long a device keeps a node's answer about a member's ML-KEM key (and waits to retry the key upgrade). */
 const KEM_RETRY_MS = 5 * 60 * 1000;
 /** A member's usable ML-KEM key in their entry is replaced by another published one at most this often. */
@@ -221,9 +223,7 @@ export class Vault {
     const token = await nodeAuthToken(fromB64url(secretKey), acct);
     const answers = await Promise.allSettled(nodes.map(async (url) => {
       const node = new NodeClient(normalizeNodeUrl(url));
-      let timer;
-      const late = new Promise((resolve, reject) => { timer = setTimeout(() => reject(new NodeError(0, `Could not reach ${nodeLabel(node.url)}`)), wait); });
-      const h = await Promise.race([node.request('GET', `/v1/accounts/${acct}/header`, { bearer: token }), late]).finally(() => clearTimeout(timer));
+      const h = await node.request('GET', `/v1/accounts/${acct}/header`, { bearer: token, signal: AbortSignal.timeout(wait), maxBytes: HEADER_BYTES });
       if (await accountIdFor(fromB64url(h.signPub)) !== acct) throw new Error('Node returned a different account');
       return { url: node.url, h };
     }));

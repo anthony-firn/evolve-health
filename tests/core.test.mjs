@@ -2479,11 +2479,13 @@ test('Emergency Kit sign-in opens no older keyring when the newest does not open
   }
 });
 
-test('Emergency Kit sign-in passes over a node in the Kit that never answers', { timeout: 10000 }, async () => {
+test('Emergency Kit sign-in passes over a node in the Kit that never answers, and stops asking it', { timeout: 10000 }, async () => {
   const phone = await account('Mai');
   await phone.addNode(url);
   await sync(phone);
   const hung = http.createServer(() => {});
+  let stopped = false;
+  hung.on('connection', (socket) => socket.on('close', () => { stopped = true; }));
   await new Promise((r) => hung.listen(0, '127.0.0.1', r));
   try {
     const laptop = await Vault.open({ memory: true });
@@ -2491,11 +2493,37 @@ test('Emergency Kit sign-in passes over a node in the Kit that never answers', {
     await laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', phone.session.record, [`http://127.0.0.1:${hung.address().port}`, url])), passphraseOf('Mai'), { wait: 300 });
     assert.ok(Date.now() - started < 5000);
     assert.equal(laptop.session.acct, phone.session.acct);
+    for (let i = 0; i < 50 && !stopped; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(stopped, 'the request to it was aborted, not left open');
     laptop.lock();
   } finally {
     phone.lock();
     hung.closeAllConnections();
     hung.close();
+  }
+});
+
+test('Emergency Kit sign-in stops reading a node\u2019s answer once it is larger than a sealed keyring can be', async () => {
+  const phone = await account('Noa');
+  const rec = phone.session.record;
+  phone.lock();
+  const body = JSON.stringify({ acct: rec.acct, signPub: rec.signPub, boxPub: rec.boxPub, kdf: rec.kdf, header: { version: 9, c: 'A'.repeat(3 * 1024 * 1024) } });
+  for (const length of [true, false]) { // with a Content-Length, and sent in chunks without one
+    const big = http.createServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      if (length) return res.end(body);
+      for (let i = 0; i < body.length; i += 65536) res.write(body.slice(i, i + 65536));
+      res.end();
+    });
+    await new Promise((r) => big.listen(0, '127.0.0.1', r));
+    try {
+      const laptop = await Vault.open({ memory: true });
+      await assert.rejects(laptop.signInWithKit(parseKit(kitLink('https://example.test/app/', rec, [`http://127.0.0.1:${big.address().port}`])), passphraseOf('Noa')),
+        /larger than expected/, length ? 'with a length' : 'in chunks');
+    } finally {
+      big.closeAllConnections();
+      big.close();
+    }
   }
 });
 

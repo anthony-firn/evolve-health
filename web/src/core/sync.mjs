@@ -1,6 +1,6 @@
 // Talking to storage nodes. Every request except public share downloads is signed with the
 // account's Ed25519 key; nodes keep no sessions or cookies.
-import { b64url, utf8, fromUtf8 } from '../lib/bytes.mjs';
+import { b64url, utf8, fromUtf8, concat } from '../lib/bytes.mjs';
 import { sign } from '../lib/crypto.mjs';
 import { signedString, StorageNode, MemoryKV } from '../node/core.mjs';
 
@@ -71,7 +71,8 @@ function requestTime(acct) {
 export class NodeClient {
   constructor(url) { this.url = url; }
 
-  async request(method, path, { session, body, bearer, headers = {}, raw = false } = {}) {
+  /** `signal` aborts the request (download included); with `maxBytes`, an answer over that size is refused, its download stopped. */
+  async request(method, path, { session, body, bearer, headers = {}, raw = false, signal, maxBytes } = {}) {
     const bytes = body === undefined ? new Uint8Array() : body instanceof Uint8Array ? body : utf8(JSON.stringify(body));
     const h = { ...headers };
     if (body !== undefined && !(body instanceof Uint8Array)) h['content-type'] = 'application/json';
@@ -96,7 +97,7 @@ export class NodeClient {
       try {
         res = await fetch(this.url + path, {
           method, headers: h, body: method === 'GET' || method === 'DELETE' ? undefined : bytes,
-          cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', mode: 'cors',
+          cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', mode: 'cors', signal,
         });
       } catch {
         const local = /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(this.url);
@@ -106,7 +107,11 @@ export class NodeClient {
       }
       status = res.status;
       outHeaders = { 'eh-expires': res.headers.get('eh-expires') };
-      const buf = new Uint8Array(await res.arrayBuffer());
+      let buf;
+      try { buf = maxBytes ? await readAtMost(res, maxBytes, this.url) : new Uint8Array(await res.arrayBuffer()); } catch (err) {
+        if (signal?.aborted) throw new NodeError(0, `Could not reach ${nodeLabel(this.url)}`);
+        throw err;
+      }
       const isJson = (res.headers.get('content-type') || '').includes('json');
       out = isJson ? JSON.parse(fromUtf8(buf) || 'null') : buf;
     }
@@ -116,6 +121,21 @@ export class NodeClient {
   }
 
   info() { return this.request('GET', '/v1/info'); }
+}
+
+/** The body of `res`, refused once it is over `max` bytes (the rest is not downloaded). */
+async function readAtMost(res, max, url) {
+  const tooLarge = () => new Error(`The answer from ${nodeLabel(url)} is larger than expected`);
+  if (Number(res.headers.get('content-length')) > max) { await res.body?.cancel().catch(() => {}); throw tooLarge(); }
+  if (!res.body) return new Uint8Array();
+  const reader = res.body.getReader(), parts = [];
+  for (let size = 0; ;) {
+    const { done, value } = await reader.read();
+    if (done) return concat(...parts);
+    size += value.length;
+    if (size > max) { await reader.cancel().catch(() => {}); throw tooLarge(); }
+    parts.push(value);
+  }
 }
 
 /** Fetch a share package without any account (used by the professional's viewer). `pinProof` for PIN shares. */
