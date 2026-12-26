@@ -30,20 +30,30 @@ const topics = (list) => list.map((s) => SENSITIVE[s].replace(/^[A-Z](?![A-Z])/,
 /** Asks before a record about `list` is saved: true for "Mark it private", false for "Not private", undefined when closed. */
 export const askPrivate = (list) => confirmDialog('Mark this record private?', [`It may be about ${topics(list)}.`, 'Private records are never preselected when you share, whoever you share with.'], { ok: 'Mark it private', cancel: 'Not private' });
 
+// Fields for a new record taken from another one (a sentence of a transcript, an appointment to follow up). They are
+// kept in memory, not in the address bar, which would put them in the browser's history; leaving the page drops them.
+let prefill = null;
+addEventListener('hashchange', () => { if (prefill?.at !== location.hash) prefill = null; });
+/** Open the form for a new record of `kind` with `data` filled in. */
+export function newRecord(space, kind, data) {
+  prefill = { at: `#/p/${space.id}/new/${kind}`, data };
+  go(prefill.at);
+}
+
 function readValue(f, el) {
   const v = el.value.trim();
   if (f.type === 'number') return v === '' ? undefined : Number(v);
   return v;
 }
 
-export async function recordForm(app, space, kindArg, rid, query = new URLSearchParams()) {
+export async function recordForm(app, space, kindArg, rid) {
   const existing = rid ? space.get(rid) : null;
   const kind = existing?.kind || kindArg;
   const meta = KINDS[kind];
   if (!meta || !space.canWrite()) return h('div', h('h1', 'You can’t add records here'), h('p', 'Your access to this profile is view only.'));
   const pk = space.membership.kind;
   const data = existing ? structuredClone(existing.data) : {};
-  for (const [k, v] of query) if (!(k in data)) data[k] = v;
+  if (!existing && prefill?.at === location.hash) for (const [k, v] of Object.entries(prefill.data)) if (v && !(k in data)) data[k] = v;
   if (!existing && !data.date && meta.fields.some((f) => f.k === 'date')) {
     const f = meta.fields.find((x) => x.k === 'date');
     data.date = f.type === 'datetime-local' ? new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : localDay();

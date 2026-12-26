@@ -5,7 +5,7 @@ import { VISIT_TYPES, fmtDate, plural, unaskedSensitive, sensitiveWords } from '
 import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech } from '../recorder.mjs';
 import { parseTranscript, highlights, fmtClock, followUpDate, HIGHLIGHT_LIMIT } from '../../health/transcript.mjs';
 import { fromUtf8 } from '../../lib/bytes.mjs';
-import { saveOverOk, askPrivate } from './forms.mjs';
+import { saveOverOk, askPrivate, newRecord } from './forms.mjs';
 
 const MARKS = [['medication', 'Medicine', 'pill'], ['instruction', 'Instruction', 'note'], ['followup', 'Follow-up', 'calendar'], ['question', 'Question', 'chat'], ['important', 'Important', 'flag']];
 const CONSENT = 'Everyone in the conversation agreed to be recorded.';
@@ -183,7 +183,7 @@ export async function visitDetail(app, space, r) {
   if (d.followUp) {
     const hasNext = space.list('visit').some((v) => v.data.status === 'planned' && v.data.date?.slice(0, 10) === d.followUp);
     blocks.push(h('div.callout.info', icon('calendar'), h('div', h('strong', `Follow up by ${fmtDate(d.followUp)}`),
-      canWrite && !hasNext ? button('Add it as an upcoming appointment', () => go(`#/p/${space.id}/new/visit?status=planned&type=${encodeURIComponent(d.type || '')}&provider=${encodeURIComponent(d.provider || '')}&reason=${encodeURIComponent(`Follow-up${d.reason ? `: ${d.reason}` : ''}`)}&date=${d.followUp}T09:00`), { small: true }) : null)));
+      canWrite && !hasNext ? button('Add it as an upcoming appointment', () => newRecord(space, 'visit', { status: 'planned', type: d.type, provider: d.provider, reason: `Follow-up${d.reason ? `: ${d.reason}` : ''}`, date: `${d.followUp}T09:00` }), { small: true }) : null)));
   }
 
   for (const [i, rec] of (d.recordings || []).entries()) {
@@ -236,7 +236,7 @@ function highlightActions(space, r, x) {
     await saveVisit(space, d, r.rid, field === 'instructions' ? 'Added to instructions' : 'Added to the summary', sensitiveWords('visit', { ...saved, transcript: [] }));
   };
   const out = [];
-  if (x.type === 'medication') out.push(button('Add medicine', () => go(`#/p/${space.id}/new/medication?notes=${encodeURIComponent(`From appointment on ${fmtDate(r.data.date)}: “${x.text}”`)}&prescriber=${encodeURIComponent(r.data.provider || '')}`), { small: true, iconName: 'pill' }));
+  if (x.type === 'medication') out.push(button('Add medicine', () => newRecord(space, 'medication', { notes: `From appointment on ${fmtDate(r.data.date)}: \u201c${x.text}\u201d`, prescriber: r.data.provider }), { small: true, iconName: 'pill' }));
   if (x.type === 'followup') {
     const date = followUpDate(x.text, new Date(r.data.date || Date.now()));
     if (date) out.push(button(`Follow up ${fmtDate(date)}`, async () => { const d = structuredClone(space.get(r.rid).data); d.followUp = date; await saveVisit(space, d, r.rid, 'Follow-up date set'); }, { small: true, iconName: 'calendar' }));

@@ -262,6 +262,14 @@ def main():
             highlight.locator('button:has-text("Add to summary")').click()
             rosa.click('dialog button:has-text("Not private")')
             expect(rosa.locator('.panel:has(h2:has-text("What they said"))')).to_contain_text('Take 2 tablets of Truvada')
+            # "Add medicine" fills in the sentence without putting it in the address bar, where history would keep it
+            highlight.locator('button:has-text("Add medicine")').click()
+            expect(rosa.get_by_label('Notes')).to_have_value(re.compile('Take 2 tablets of Truvada'))
+            assert rosa.url == profile_url + '/new/medication', rosa.url
+            rosa.click('button:has-text("Cancel")')
+            rosa.wait_for_selector('.highlight')
+            rosa.goto(profile_url + '/new/medication')
+            expect(rosa.get_by_label('Notes')).to_have_value('')
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')

@@ -60,7 +60,7 @@ export async function render({ keepScroll = false } = {}) {
       else {
         const [, , section = 'overview', arg, arg2] = parts;
         const framed = (active, content) => v.profile.shell(app, space, active, content, query);
-        if (section === 'new') node = framed(arg, await v.forms.recordForm(app, space, arg, null, query));
+        if (section === 'new') node = framed(arg, await v.forms.recordForm(app, space, arg, null));
         else if (section === 'edit' && arg === 'profile') node = framed('about', await v.forms.profileForm(app, { space }));
         else if (section === 'edit') node = framed(space.get(arg)?.kind, await v.forms.recordForm(app, space, null, arg));
         else if (section === 'share') node = framed('share', await v.share.wizard(app, space, query));
