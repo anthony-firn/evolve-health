@@ -117,6 +117,10 @@ export function toast(message, kind = '') {
   toastTimer = setTimeout(() => { el.className = 'toast'; }, kind === 'error' ? 6000 : 3200);
 }
 
+const openDialogs = new Set();
+/** Closes every open dialog as cancelled (as Escape does): on lock and when the page changes. */
+export function closeDialogs() { for (const close of [...openDialogs]) close(undefined); }
+
 /**
  * A modal <dialog>. `build(close)` returns its content. Resolves with the value passed to close(). It opens with focus
  * on its heading, so the question is read first and a second press of Enter does not answer it.
@@ -124,7 +128,7 @@ export function toast(message, kind = '') {
 export function modal(build, { label, wide = false } = {}) {
   return new Promise((resolve) => {
     const dlg = h(`dialog.modal${wide ? '.wide' : ''}`, { 'aria-label': label });
-    const close = (value) => { dlg.close(); dlg.remove(); resolve(value); };
+    const close = (value) => { if (!openDialogs.delete(close)) return; dlg.close(); dlg.remove(); resolve(value); };
     dlg.addEventListener('cancel', (e) => { e.preventDefault(); close(undefined); });
     append(dlg, [build(close)]);
     const head = dlg.querySelector('h1, h2');
@@ -133,6 +137,7 @@ export function modal(build, { label, wide = false } = {}) {
       if (!label) dlg.setAttribute('aria-labelledby', head.id ||= `dlg-${Math.random().toString(36).slice(2, 9)}`);
     } else if (!label) dlg.setAttribute('aria-label', 'Dialog');
     document.body.append(dlg);
+    openDialogs.add(close);
     dlg.showModal();
     head?.focus();
   });

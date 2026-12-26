@@ -2,7 +2,7 @@
 import { Vault } from '../core/vault.mjs';
 import { supportsModernCurves } from '../lib/crypto.mjs';
 import { scriptURL } from '../lib/tt.mjs';
-import { fill, h, clear, icon, button, toast, confirmDialog } from './dom.mjs';
+import { fill, h, clear, icon, button, toast, confirmDialog, closeDialogs } from './dom.mjs';
 import { nodeLabel } from '../core/sync.mjs';
 
 export const app = {
@@ -109,6 +109,7 @@ function renderChrome() {
 }
 
 export function lockNow(reason) {
+  closeDialogs(); // a question about a record must not stay over the lock screen
   app.vault.lock();
   if (app.sample) { location.href = app.appUrl; return; }
   if (reason) toast(reason);
@@ -140,7 +141,7 @@ async function boot() {
     return;
   }
   captureLinks();
-  addEventListener('hashchange', () => { captureLinks(); app.hold = false; render(); });
+  addEventListener('hashchange', () => { closeDialogs(); captureLinks(); app.hold = false; render(); });
   app.vault = await Vault.open();
   bindVault();
   if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
