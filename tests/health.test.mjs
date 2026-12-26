@@ -7,7 +7,7 @@ import { readZip } from '../web/src/health/zip.mjs';
 import { parseXml } from '../web/src/health/xml.mjs';
 import { parseTranscript, highlights, followUpDate, transcriptText, fmtClock, HIGHLIGHT_LIMIT } from '../web/src/health/transcript.mjs';
 import { PRESETS, presetById, proposal } from '../web/src/health/presets.mjs';
-import { SENSITIVE, SENSITIVE_TERMS, suggestSensitive, sensitiveMatches, recordTitle, recordDate, readRecord } from '../web/src/health/model.mjs';
+import { SENSITIVE, SENSITIVE_TERMS, suggestSensitive, sensitiveMatches, sensitiveWords, unaskedSensitive, recordTitle, recordDate, readRecord } from '../web/src/health/model.mjs';
 import { fromResources, toBundle } from '../web/src/health/fhir.mjs';
 import { fromCcda } from '../web/src/health/ccda.mjs';
 import { sealShare, openShare, shareUrl, parseShareUrl, shareCode, parseShareCode, cleanRecord, PinRequired } from '../web/src/share/package.mjs';
@@ -441,6 +441,17 @@ test('private categories are suggested from whole words, not from parts of other
   // The words that matched, so "Not private" can set aside those words and still ask about new ones.
   assert.deepEqual(sensitiveMatches('condition', { name: 'Hand therapy', notes: 'Started Sertraline for depression' }), { mental: ['therapy', 'sertraline', 'depression'] });
   assert.deepEqual(sensitiveMatches('condition', { name: 'Substance\u00a0use disorder' }), { substance: ['substance use'] });
+});
+
+test('a recorded appointment asks about a private topic once, and an edit only about new words', () => {
+  const saved = { type: 'Therapy or counseling', provider: 'Dr. Ames' };
+  assert.deepEqual(unaskedSensitive('visit', saved), ['mental']);
+  assert.deepEqual(unaskedSensitive('visit', saved, ['mental']), [], 'already marked');
+  const seen = sensitiveWords('visit', saved);
+  assert.deepEqual([...seen], ['mental:therapy', 'mental:counseling']);
+  assert.deepEqual(unaskedSensitive('visit', { ...saved, summary: 'Talked about sleep' }, [], seen), [], 'no new words');
+  assert.deepEqual(unaskedSensitive('visit', { ...saved, summary: 'Started sertraline' }, [], seen), ['mental'], 'a new word in the same category');
+  assert.deepEqual(unaskedSensitive('visit', { ...saved, summary: 'PrEP refill' }, [], seen), ['hiv']);
 });
 
 test('imports skip records already in the profile', () => {

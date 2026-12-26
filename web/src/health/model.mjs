@@ -132,6 +132,13 @@ export function sensitiveMatches(kind, data) {
 
 /** Suggest sensitivity labels from the words in a record (the person confirms them). */
 export const suggestSensitive = (kind, data) => Object.keys(sensitiveMatches(kind, data));
+/** Each word in a record that suggests a category, as "category:word". */
+export const sensitiveWords = (kind, data) => new Set(Object.entries(sensitiveMatches(kind, data)).flatMap(([k, words]) => words.map((w) => `${k}:${w}`)));
+/** The categories to ask about: not `marked` yet, and suggested by a word that is not in `seen` ("category:word"). */
+export function unaskedSensitive(kind, data, marked = [], seen = new Set()) {
+  const done = new Set(marked);
+  return Object.entries(sensitiveMatches(kind, data)).filter(([k, words]) => !done.has(k) && words.some((w) => !seen.has(`${k}:${w}`))).map(([k]) => k);
+}
 
 const notes = { k: 'notes', label: 'Notes', type: 'textarea' };
 

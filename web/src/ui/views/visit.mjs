@@ -1,11 +1,11 @@
 // Recording an appointment, and the visit page: recordings, transcript and highlights.
 import { fill, h, icon, button, field, toast, clear, confirmDialog, modal, pickFiles, readFileBytes, downloadBlob } from '../dom.mjs';
 import { app as appState, go } from '../main.mjs';
-import { VISIT_TYPES, fmtDate, plural } from '../../health/model.mjs';
+import { VISIT_TYPES, fmtDate, plural, unaskedSensitive, sensitiveWords } from '../../health/model.mjs';
 import { VisitRecorder, canRecord, localSpeechStatus, installLocalSpeech, startLocalSpeech } from '../recorder.mjs';
 import { parseTranscript, highlights, fmtClock, followUpDate, HIGHLIGHT_LIMIT } from '../../health/transcript.mjs';
 import { fromUtf8 } from '../../lib/bytes.mjs';
-import { saveOverOk } from './forms.mjs';
+import { saveOverOk, askPrivate } from './forms.mjs';
 
 const MARKS = [['medication', 'Medicine', 'pill'], ['instruction', 'Instruction', 'note'], ['followup', 'Follow-up', 'calendar'], ['question', 'Question', 'chat'], ['important', 'Important', 'flag']];
 const CONSENT = 'Everyone in the conversation agreed to be recorded.';
@@ -112,6 +112,10 @@ export async function recorder(app, space, rid) {
           base.recordings = [...(base.recordings || []), recording];
           if (segments.length) base.transcript = [...(base.transcript || []), ...segments.map((s) => ({ ...s, rec: base.recordings.length - 1 }))];
           if (notes.value.trim()) base.summary = [base.summary, notes.value.trim()].filter(Boolean).join('\n');
+          if (pk === 'person') { // as the record form does: ask about a private topic, for an appointment already saved only about new words
+            const ask = unaskedSensitive('visit', base, base.sensitive, existing ? sensitiveWords('visit', space.get(existing.rid).data) : undefined);
+            if (ask.length && await askPrivate(ask)) base.sensitive = [...(base.sensitive || []), ...ask];
+          }
           const id = await space.put('visit', base, existing?.rid);
           appState.hold = false;
           toast('Recording saved and encrypted');

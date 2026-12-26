@@ -27,6 +27,8 @@ function control(f, value, profileKind, onChange) {
 
 // Category names inside a sentence: "mental health", "HIV and STIs".
 const topics = (list) => list.map((s) => SENSITIVE[s].replace(/^[A-Z](?![A-Z])/, (c) => c.toLowerCase())).join(' or ');
+/** Asks before a record about `list` is saved: true for "Mark it private", false for "Not private", undefined when closed. */
+export const askPrivate = (list) => confirmDialog('Mark this record private?', [`It may be about ${topics(list)}.`, 'Private records are never preselected when you share, whoever you share with.'], { ok: 'Mark it private', cancel: 'Not private' });
 
 function readValue(f, el) {
   const v = el.value.trim();
@@ -122,7 +124,7 @@ export async function recordForm(app, space, kindArg, rid, query = new URLSearch
         // Nothing is marked private on its own: a new record with an open suggestion asks first.
         const ask = existing ? [] : pending(out);
         if (ask.length) {
-          const yes = await confirmDialog('Mark this record private?', [`It may be about ${topics(ask)}.`, 'Private records are never preselected when you share, whoever you share with.'], { ok: 'Mark it private', cancel: 'Not private' });
+          const yes = await askPrivate(ask);
           if (yes === undefined) return;
           if (yes) mark(ask); else for (const s of ask) dismissed.add(s);
           refresh();
