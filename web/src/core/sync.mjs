@@ -54,15 +54,18 @@ export function normalizeNodeUrl(text) {
 export const nodeLabel = (url) => (url === BROWSER_NODE ? 'This browser only' : url === SAMPLE_NODE ? 'Sample relay' : url.replace(/^https?:\/\//, ''));
 
 // Nodes accept a signed change once, and signatures are deterministic: the same request signed twice in
-// one millisecond would be refused as a replay. So a request is stamped a millisecond after the one before
-// when the clock has not moved past it, but never more than a second ahead of the clock: once that far
-// ahead (the clock was set back more than a second, or about a thousand more requests were signed than
-// milliseconds went by) it takes the clock's time again, and a time already used can come round again.
-let lastSignedAt = 0;
-function requestTime() {
-  const now = Date.now();
-  lastSignedAt = lastSignedAt < now || lastSignedAt > now + 1000 ? now : lastSignedAt + 1;
-  return lastSignedAt;
+// one millisecond by one account would be refused as a replay. So a request is stamped a millisecond after the
+// one that account signed before when the clock has not moved past it, but never more than a second ahead of the
+// clock: once that far ahead (the clock was set back more than a second, or about a thousand more requests were
+// signed than milliseconds went by) it takes the clock's time again, and a time already used can come round
+// again. Another account signs with another key, so its requests never collide with these: each account counts
+// on its own, and one signing a lot does not use up another's second.
+const lastSignedAt = new Map(); // account -> the time its last request was stamped with
+function requestTime(acct) {
+  const now = Date.now(), last = lastSignedAt.get(acct) ?? 0;
+  const t = last < now || last > now + 1000 ? now : last + 1;
+  lastSignedAt.set(acct, t);
+  return t;
 }
 
 export class NodeClient {
@@ -74,7 +77,7 @@ export class NodeClient {
     if (body !== undefined && !(body instanceof Uint8Array)) h['content-type'] = 'application/json';
     if (body instanceof Uint8Array) h['content-type'] = 'application/octet-stream';
     if (session) {
-      const t = requestTime();
+      const t = requestTime(session.acct);
       const sig = await sign(session.signer, await signedString(method, path, t, bytes));
       h.authorization = `EH1 acct=${session.acct},t=${t},sig=${b64url(sig)}`;
     }

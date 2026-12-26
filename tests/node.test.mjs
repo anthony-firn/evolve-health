@@ -215,6 +215,23 @@ test('request times count up within a second of the clock, and follow it when it
   assert.equal(Math.max(...times) - clock, 1001, 'never more than about a second ahead of the clock');
 });
 
+test('another account\u2019s requests do not move the times this account stamps its own with', async (t) => {
+  const [v, w] = [await person('Ky'), await person('Lu')];
+  const times = new Map([[v.session.acct, []], [w.session.acct, []]]);
+  t.mock.method(globalThis, 'fetch', async (u, init) => {
+    const [, acct, time] = /acct=([\w-]+),t=(\d+),/.exec(init.headers.authorization);
+    times.get(acct)?.push(Number(time)); // not other tests' vaults syncing meanwhile
+    return new Response('{}', { headers: { 'content-type': 'application/json' } });
+  });
+  const clock = Date.now();
+  t.mock.method(Date, 'now', () => clock);
+  const del = (x) => x.client('http://localhost:1').request('DELETE', `/v1/shares/${'a'.repeat(16)}`, { session: x.session });
+  for (let i = 0; i < 20; i++) { await del(v); await del(w); }
+  for (const [acct, list] of times) {
+    assert.deepEqual(list.slice(1).map((time, i) => time - list[i]), Array(19).fill(1), `${acct === v.session.acct ? 'Ky' : 'Lu'} counts up by one`);
+  }
+});
+
 test('nodes advertise the share PIN check, and PIN shares are published only to nodes that do', async () => {
   const { url } = await node();
   const info = await (await fetch(`${url}/v1/info`)).json();
