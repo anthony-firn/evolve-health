@@ -2592,3 +2592,54 @@ test('a keyring merge going on while a key replacement finishes keeps the new ke
     assert.equal((await phone.db.getOps(profile.id)).at(-1).epoch, 3);
   } finally { phone.lock(); }
 });
+
+// After the home node takes a change, the device copies it to its other nodes, and one may be slow. A sync meanwhile
+// can load a newer change built on it (here a manager's removal, with a new key): the device keeps that one, and does
+// not go back to its own change and to a key the person removed holds.
+for (const [what, make] of Object.entries({
+  'a role change': (phone, profile, acct) => phone.changeRole(profile, acct, 'viewer'),
+  'a key replacement': (phone, profile) => phone.rotateKeys(profile),
+})) {
+  test(`${what} that is slow to reach another node does not undo a newer change loaded meanwhile`, async () => {
+    await withSecondNode(async (url2) => {
+      const phone = await account('Ola');
+      const vaults = [phone];
+      try {
+        await phone.addNode(url);
+        await phone.addNode(url2);
+        const profile = await phone.createProfile({ kind: 'person', name: 'Ola' });
+        await sync(phone);
+        vaults.push(await invite(phone, profile, 'Pia', 'manager'), await invite(phone, profile, 'Rue'));
+        const [manager, helper] = vaults.slice(1);
+        for (const v of vaults) quiet(v);
+        assert.equal(homeOf(profile.membership), url);
+        const { gate, release } = gated();
+        let begun;
+        const copying = new Promise((resolve) => { begun = resolve; });
+        const real = phone.client.bind(phone);
+        phone.client = (u) => { // the first copy to the other node waits
+          const c = real(u);
+          return { request: async (m, path, o) => {
+            if (begun && u === url2 && m === 'PUT' && path.endsWith('?copy=1')) { const started = begun; begun = null; started(); await gate; }
+            return c.request(m, path, o);
+          }, info: () => c.info() };
+        };
+        const changing = make(phone, profile, helper.session.acct);
+        await copying;
+        const onManager = manager.space(profile.id);
+        await manager.syncAll(); // the other node lacks the change yet, and takes no copy from the manager (not the signer)
+        assert.equal(onManager.membership.version, profile.membership.version + 1, 'the manager has the change');
+        await manager.removeMember(onManager, helper.session.acct);
+        const removal = onManager.membership;
+        await phone.syncAll();
+        assert.equal(profile.membership.sig, removal.sig, 'the sync loaded the removal');
+        release();
+        await changing;
+        phone.client = real;
+        assert.equal(profile.membership.sig, removal.sig, 'the newer document stays');
+        await profile.put('note', { title: 'after' });
+        assert.equal((await phone.db.getOps(profile.id)).at(-1).epoch, removal.epoch, 'written with the key the removed person never had');
+      } finally { for (const v of vaults) v.lock(); }
+    });
+  });
+}

@@ -861,14 +861,23 @@ export class Vault {
       const signed = await this.prepareMembership(space, change, base, again);
       const taken = await this.publishOrThrow(space, signed, { base });
       if (!taken && space.membership !== base) throw new MembershipError('conflict'); // no node compared them: changed here meanwhile
-      space.membership = signed;
-      await this.db.setMeta(`membership:${space.id}`, signed);
+      if (this.stillOn(space, base, signed)) {
+        space.membership = signed;
+        await this.db.setMeta(`membership:${space.id}`, signed);
+      }
       if (taken) pin(this.keyring.spaces[space.id], signed);
       await this.persistKeyring();
       return signed;
     };
     return retry ? this.onLatest(space, attempt) : attempt(space.membership, false);
   }
+
+  /**
+   * True when `signed`, a change on top of `base`, is to be used now: this device still holds `base` (or `signed`
+   * itself). The home node took it, and while it was copied to the other nodes (each may take its time) a sync can
+   * have loaded a newer document built on it, such as a removal with a new key; that one stays.
+   */
+  stillOn(space, base, signed) { return space.membership === base || space.membership.sig === signed.sig; }
 
   /**
    * `attempt(base, again)` makes a membership change on top of `base`, the document as it is when it starts, taken
@@ -1060,9 +1069,11 @@ export class Vault {
     kept.keys = held.keys;
     setOtherKeys(kept, held.otherKeys);
     space.setKeys(held.keys, held.otherKeys);
-    space.membership = signed;
-    await this.db.setMeta(`membership:${space.id}`, signed);
-    keepUndone(kept, signed);
+    if (this.stillOn(space, base, signed)) {
+      space.membership = signed;
+      await this.db.setMeta(`membership:${space.id}`, signed);
+      keepUndone(kept, signed);
+    }
     if (taken) pin(kept, signed);
     this.noteKemSwaps(space, base, kems);
     await this.persistKeyring();
