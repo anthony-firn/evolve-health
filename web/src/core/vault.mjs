@@ -3,7 +3,7 @@ import { b64url, fromB64url, utf8, fromUtf8, randomBytes, randomId, canonicalJSO
 import { hmac, boxFor, unbox, sha256, safetyCode, accountIdFor, DecryptError } from '../lib/crypto.mjs';
 import {
   createAccount, unlock, accountKeys, headerShapeOk, saveKeyring, openHeader, mergeKeyrings, adoptKeyring, migrateKeyring, nodeAuthToken, nodeAuthHash, changePassphrase,
-  keepDecided, DECIDED_DAYS, KIT_NODES,
+  keepDecided, DECIDED_DAYS, KIT_NODES, KIT_NODES_TEXT,
 } from './account.mjs';
 import { checkKdf } from '../lib/kdf.mjs';
 import { MemoryDB } from './db.mjs';
@@ -226,7 +226,7 @@ export class Vault {
    */
   async signInWithKit({ acct, secretKey, nodes }, passphrase, { wait = NODE_WAIT } = {}) {
     if (!nodes.length) throw new Error('Add the address of a node that holds this account');
-    if (nodes.length > KIT_NODES) throw new Error(`Kit sign-in asks at most ${KIT_NODES} nodes: leave some out.`);
+    if (nodes.length > KIT_NODES) throw new Error(KIT_NODES_TEXT);
     const token = await nodeAuthToken(fromB64url(secretKey), acct);
     const keyFor = accountKeys(passphrase, fromB64url(secretKey), acct); // one stretching per settings, across nodes
     const answers = await Promise.allSettled(nodes.map(async (url) => {

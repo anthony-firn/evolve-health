@@ -242,8 +242,9 @@ export function kitLink(appUrl, record, nodes = []) {
   return `${appUrl}#kit?${params}`;
 }
 
-/** The most nodes Kit sign-in asks, and a Kit link names (the first ones): more than an account uses. */
+/** The most nodes Kit sign-in asks: more than an account uses. A Kit link naming more says so, and the person leaves some out. */
 export const KIT_NODES = 8;
+export const KIT_NODES_TEXT = `Kit sign-in asks at most ${KIT_NODES} nodes: leave some out.`;
 
 export function parseKit(text) {
   const raw = text.trim();
@@ -253,7 +254,7 @@ export function parseKit(text) {
   const acct = params.get('a');
   const secretKey = fromBase32(params.get('k') || '', 16);
   if (!/^[A-Za-z0-9_-]{22}$/.test(acct || '')) throw new Error('The kit link is missing its account ID');
-  return { acct, secretKey: b64url(secretKey), nodes: [...new Set((params.get('n') || '').split(' ').filter(Boolean))].slice(0, KIT_NODES) };
+  return { acct, secretKey: b64url(secretKey), nodes: [...new Set((params.get('n') || '').split(' ').filter(Boolean))] };
 }
 
 // ---- Passphrases ----

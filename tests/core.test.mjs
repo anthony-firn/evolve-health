@@ -2602,8 +2602,8 @@ test('Emergency Kit sign-in stretches the passphrase once per settings, never fo
     assert.equal(await argon2Runs(() => signIn([fakeUrl, url]).catch((err) => { error = err; }), { fail: true }), 1);
     assert.match(error?.message || '', /Argon2id failed/);
     const many = Array.from({ length: 10 }, (_, i) => `http://127.0.0.1:${i + 1}`); // nothing listens there
-    assert.deepEqual(kit(many).nodes, many.slice(0, 8), 'a Kit link names at most 8 nodes');
-    await assert.rejects((await Vault.open({ memory: true })).signInWithKit({ ...kit([]), nodes: [...many.slice(0, 8), url] }, passphraseOf('Oli')), /at most 8 nodes/);
+    assert.deepEqual(kit(many).nodes, many, 'a Kit link naming more keeps them all: the person leaves some out');
+    await assert.rejects((await Vault.open({ memory: true })).signInWithKit(kit([...many.slice(0, 8), url]), passphraseOf('Oli')), /at most 8 nodes: leave some out/);
   } finally {
     fake.closeAllConnections();
     fake.close();

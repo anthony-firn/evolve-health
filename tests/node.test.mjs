@@ -286,7 +286,7 @@ test('nodes keep accounts\' signed ML-KEM keys and hybrid inbox messages, and sa
     assert.equal((await post(bad)).status, 400, JSON.stringify(bad).slice(0, 40));
   }
   const { messages } = await v.client(url).request('GET', `/v1/accounts/${acct}/inbox`, { session: v.session });
-  assert.deepEqual(messages.map((m) => [m.v, m.k?.length]), [[2, 2091], [undefined, undefined]]);
+  assert.deepEqual(messages.map((m) => [m.v, m.k?.length]).sort((a, b) => (a[0] ?? 0) - (b[0] ?? 0)), [[undefined, undefined], [2, 2091]]); // in no set order
 });
 
 /** A StorageNode with one registered account, called directly with signed requests. */

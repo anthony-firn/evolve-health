@@ -1,11 +1,11 @@
 // Signed-out screens: welcome, sign up, unlock, sign in with an Emergency Kit, the Kit itself.
 import { h, icon, button, field, toast, spinner, confirmDialog, downloadBlob, copyText, pickFiles } from '../dom.mjs';
 import { app, go, render, useVault } from '../main.mjs';
-import { passphraseStrength, suggestPassphrase, formatSecretKey, kitLink, parseKit, parseSecretKey } from '../../core/account.mjs';
+import { passphraseStrength, suggestPassphrase, formatSecretKey, kitLink, parseKit, parseSecretKey, KIT_NODES, KIT_NODES_TEXT } from '../../core/account.mjs';
 import { Vault } from '../../core/vault.mjs';
 import { b64url } from '../../lib/bytes.mjs';
 import { qrSvg } from '../qr-svg.mjs';
-import { nodeLabel } from '../../core/sync.mjs';
+import { nodeLabel, normalizeNodeUrl } from '../../core/sync.mjs';
 import { fmtDate } from '../../health/model.mjs';
 
 export async function view(app, parts) {
@@ -167,11 +167,13 @@ function signInView() {
   // The Kit's other nodes (the field shows the first): each is asked too unless the person unticks it.
   let kitNodes = [];
   const others = h('div', { hidden: true });
+  const origin = (url) => { try { return normalizeNodeUrl(url); } catch { return url; } }; // as sign-in names it
   const listKitNodes = (urls) => {
     kitNodes = urls.map((url) => ({ url, box: h('input', { type: 'checkbox', checked: true }) }));
     others.hidden = !kitNodes.length;
+    error.textContent = 1 + kitNodes.length > KIT_NODES ? KIT_NODES_TEXT : '';
     others.replaceChildren(...(kitNodes.length ? [h('fieldset.stack', h('legend', 'Other nodes on your kit'),
-      ...kitNodes.map(({ url, box }) => h('label.check', box, ` ${nodeLabel(url)}`)),
+      ...kitNodes.map(({ url, box }) => h('label.check', box, ` ${nodeLabel(origin(url))}`)),
       h('p.hint', 'These are asked too, and the newest keyring opens. Untick a node to leave it out.'))] : []));
   };
   const fill = (text) => {
