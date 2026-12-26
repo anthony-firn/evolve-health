@@ -55,12 +55,7 @@ export function scheduleRender() {
 // locks under a page drawn unlocked and nothing has replaced it, the redraw replaces it, as a navigation
 // does, whether or not the page holds redraws: a lock never leaves records on screen.
 export async function render({ keepScroll = false } = {}) {
-  if (keepScroll && !app.vault.session) {
-    if (shownLocked) return;
-    closeDialogs();
-    app.hold = false;
-    keepScroll = false;
-  }
+  if (keepScroll && !app.vault.session) { if (!shownLocked) await drawLocked(); return; }
   if (keepScroll && navigating) { redrawAfter = true; return; }
   const token = ++renderToken;
   if (!keepScroll) navigating = token;
@@ -70,6 +65,14 @@ export async function render({ keepScroll = false } = {}) {
       if (redrawAfter) { redrawAfter = false; scheduleRender(); }
     }
   }
+}
+
+// The vault locked, with no navigation, under a page drawn unlocked or one still being drawn: the locked page takes
+// its place as a navigation draw, and no question about a record stays open over it.
+function drawLocked() {
+  closeDialogs();
+  app.hold = false;
+  return render();
 }
 
 async function draw(token, keepScroll) {
@@ -105,7 +108,9 @@ async function draw(token, keepScroll) {
     console.error(err);
     node = h('div.page', h('h1', 'Something went wrong'), h('p.error', err.message), button('Back to start', () => go('#/'), { kind: 'primary' }));
   }
-  if (token !== renderToken || (keepScroll && app.hold)) return; // a background redraw never replaces what is being typed
+  if (token !== renderToken) return;
+  if (!locked && !vault.session) return drawLocked(); // it locked while this page was being drawn
+  if (keepScroll && app.hold) return; // a background redraw never replaces what is being typed
   const scroll = window.scrollY;
   const main = document.getElementById('view');
   fill(main, node);

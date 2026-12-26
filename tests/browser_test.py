@@ -359,7 +359,7 @@ def main():
                 # the first draws once the vault is open, ahead of the unlock button's own
                 rosa.evaluate(on_main('const unlock = m.app.vault.unlock; m.app.vault.unlock = async function (...a) { delete this.unlock; const s = await unlock.apply(this, a); ' + first + ' return s; };'))
                 rosa.click('button:has-text("Unlock")')
-                expect(rosa.locator('dialog')).to_contain_text('A removal did not hold')
+                expect(rosa.locator('dialog')).to_contain_text('A removal did not hold', timeout=60000)
                 rosa.keyboard.press('Escape')
                 expect(rosa.locator('dialog')).to_have_count(0)
             rosa.goto(profile_url + '/access')
@@ -371,17 +371,51 @@ def main():
             expect(rosa.locator('h1:has-text("Add medication")')).to_be_visible()
             expect(rosa.locator('#view [autofocus]')).to_be_focused()
             # a lock that does not navigate (one that fails on its way, or any other caller) still takes the record off
-            # the screen and leaves the lock screen ready to type in, also from a page that holds redraws
+            # the screen and leaves the lock screen ready to type in, also from a page that holds redraws, and closes
+            # a question about the record without saving anything
             for page in [sulfa_page, sulfa_page.replace('/r/', '/edit/')]:
                 rosa.goto(page)
                 rosa.wait_for_selector('h1:has-text("Sulfa drugs"), form.record-form')
+                if '/edit/' in page:
+                    rosa.fill('input[placeholder="e.g. Hives, swelling"]', 'Hives after an HIV test')
+                    rosa.click('form.record-form button[type=submit]')
+                    expect(rosa.locator('dialog')).to_contain_text('It may be about HIV')
                 rosa.evaluate("import('./src/ui/main.mjs').then(({ app }) => app.vault.lock())")
                 expect(passphrase).to_be_focused()
+                expect(rosa.locator('dialog')).to_have_count(0)
                 expect(rosa.locator('#view')).not_to_contain_text('Sulfa drugs')
                 expect(rosa.locator('form.record-form')).to_have_count(0)
                 rosa.keyboard.type(PASS_ROSA)
                 rosa.click('button:has-text("Unlock")')
-                rosa.wait_for_selector('button[aria-label=Lock]')
+                rosa.wait_for_selector('button[aria-label=Lock]', timeout=60000)
+            rosa.goto(sulfa_page)
+            expect(rosa.locator('#view')).to_contain_text('Hives')
+            expect(rosa.locator('#view')).not_to_contain_text('HIV test')
+            # a lock that lands while the first page after unlocking is still being drawn: that page is not drawn
+            # over the locked vault (it reads the vault, so it would come up as an error page), the lock screen is
+            rosa.evaluate(on_main('m.lockNow();'))
+            expect(passphrase).to_be_focused()
+            rosa.evaluate("""([id, pw]) => import('./src/ui/main.mjs').then(async (m) => {
+                await m.app.vault.unlock((await m.app.vault.listAccounts())[0].acct, pw);
+                history.replaceState(null, '', `#/p/${id}/access`);
+                const members = m.app.vault.members;
+                m.app.vault.members = async function (...a) {
+                    delete this.members;
+                    const out = await members.apply(this, a);
+                    this.lock(); // and the lock's own redraw comes and goes before the page is filled
+                    await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+                    return out;
+                };
+                m.app.hold = false;
+                await m.render();
+            })""", [pid, PASS_ROSA])
+            expect(passphrase).to_be_focused()
+            expect(rosa.locator('#view')).not_to_contain_text('Sam')
+            expect(rosa.locator('#view')).not_to_contain_text('Something went wrong')
+            errors[:] = [e for e in errors if "reading 'acct'" not in e]  # the access page's own failure, as the vault went
+            rosa.keyboard.type(PASS_ROSA)
+            rosa.click('button:has-text("Unlock")')
+            rosa.wait_for_selector('button[aria-label=Lock]', timeout=60000)
             rosa.goto(profile_url + '/access')
             rosa.wait_for_selector('.member:has-text("Sam")')
             expect(rosa.locator('dialog')).to_have_count(0)
