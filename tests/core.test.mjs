@@ -523,6 +523,27 @@ test('a write says it stored nothing only when it failed before storing anything
   } finally { vault.lock(); }
 });
 
+test('a record that is not written takes the files saved for it along, and only then', async () => {
+  const vault = await account('Vic');
+  try {
+    const profile = await vault.createProfile({ kind: 'person', name: 'Vic' });
+    const chunks = async () => (await vault.db.blobHashes(profile.id)).length;
+    const scan = await profile.saveFile(new Uint8Array(300000), { name: 'scan.pdf', type: 'application/pdf' });
+    assert.equal(await chunks(), 2);
+    profile.canWrite = () => false;
+    await assert.rejects(profile.put('document', { title: 'Scan', file: scan }, undefined, [scan]), /view this profile/);
+    delete profile.canWrite;
+    assert.equal(await chunks(), 0, 'nothing could refer to them');
+    const letter = await profile.saveFile(utf8('a letter'), { name: 'letter.pdf', type: 'application/pdf' });
+    vault.db.addOps = async () => { delete vault.db.addOps; throw new Error('The disk is full'); };
+    await assert.rejects(profile.put('document', { title: 'Letter', file: letter }, undefined, [letter]), /disk is full/);
+    assert.equal(await chunks(), 1, 'kept when the record may have been stored');
+    profile.write = async () => { delete profile.write; throw null; };
+    await assert.rejects(profile.put('document', { title: 'Letter', file: letter }, undefined, [letter]), (err) => err === null);
+    assert.equal(await chunks(), 1);
+  } finally { vault.lock(); }
+});
+
 test('a demoted, then removed, helper keeps their history but cannot add to it', async () => {
   const rue = await account('Rue');
   await rue.addNode(url);

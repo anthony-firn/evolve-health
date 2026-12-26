@@ -521,6 +521,43 @@ def main():
             rosa.click('button:has-text("Try again")')
             rosa.wait_for_selector('.recording', timeout=15000)
             assert rosa.evaluate(chunks, pid) > kept
+            # nor does a document, from its form or from an import
+            no_write = """(id) => import('./src/ui/main.mjs').then((m) => {
+                const space = m.app.vault.space(id), save = space.saveFile;
+                space.saveFile = async function (...a) { delete this.saveFile; const file = await save.apply(this, a); this.canWrite = () => false; return file; };
+            })"""
+            can_write = "(id) => import('./src/ui/main.mjs').then(({ app }) => { delete app.vault.space(id).canWrite; })"
+            scan = {'name': 'knee-scan.pdf', 'mimeType': 'application/pdf', 'buffer': b'%PDF-1.4 invented sample scan'}
+            kept = rosa.evaluate(chunks, pid)
+            rosa.goto(profile_url + '/new/document')
+            rosa.get_by_label('Title').fill('Knee scan')
+            with rosa.expect_file_chooser() as fc:
+                rosa.click('button:has-text("Choose file")')
+            fc.value.set_files(scan)
+            rosa.evaluate(no_write, pid)
+            rosa.click('form.record-form button[type=submit]')
+            expect(rosa.locator('form.record-form [role=alert]')).to_have_text('You can view this profile but not change it')
+            assert rosa.evaluate(chunks, pid) == kept, 'the encrypted parts of a document that could not be written were kept'
+            rosa.evaluate(can_write, pid)
+            rosa.click('form.record-form button[type=submit]')
+            rosa.wait_for_selector('h1:has-text("Knee scan")')
+            assert rosa.evaluate(chunks, pid) == kept + 1
+            kept += 1
+            rosa.goto(profile_url + '/import')
+            with rosa.expect_file_chooser() as fc:
+                rosa.click('button:has-text("Choose files")')
+            fc.value.set_files(scan)
+            rosa.wait_for_selector('text=Review the import')
+            rosa.evaluate(no_write, pid)
+            rosa.evaluate("""(id) => import('./src/ui/main.mjs').then(({ app }) => {
+                const space = app.vault.space(id), put = space.put;
+                space.put = function (...a) { delete this.put; return put.apply(this, a).catch((err) => { window.__importFailed = true; throw err; }); };
+            })""", pid)
+            rosa.click('button:has-text("Import 1 record")')
+            rosa.wait_for_function("() => window.__importFailed")
+            assert rosa.evaluate(chunks, pid) == kept, 'the encrypted parts of an imported document that could not be written were kept'
+            errors[:] = [e for e in errors if 'You can view this profile but not change it' not in e]  # the import page leaves it uncaught
+            rosa.evaluate(can_write, pid)
 
             # ---- adds a node, invites Sam ----
             rosa.goto(base + '#/settings/sync')

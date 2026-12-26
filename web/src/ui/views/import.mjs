@@ -109,7 +109,7 @@ export async function view(app, space) {
           const data = { ...r.data };
           if (r.file) data.file = await space.saveFile(r.file.bytes, { name: r.file.name, type: r.file.type });
           if (pk === 'person' && r.private !== false) { const s = suggestSensitive(r.kind, data); if (s.length) data.sensitive = s; }
-          await space.put(r.kind, data);
+          await space.put(r.kind, data, undefined, r.file ? [data.file] : []);
           n++;
         }
         if (missing.length && !otherPerson && fillBox.checked && await saveOverOk(space, 'profile')) await space.put('profile', { ...space.profile, ...Object.fromEntries(missing) }, 'profile');

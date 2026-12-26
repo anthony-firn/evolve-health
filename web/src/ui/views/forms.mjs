@@ -156,9 +156,10 @@ export async function recordForm(app, space, kindArg, rid) {
       submit.disabled = true;
       try {
         const fileField = meta.fields.find((f) => f.type === 'file');
-        if (fileField && newFile) out[fileField.k] = await space.saveFile(await readFileBytes(newFile), { name: newFile.name, type: newFile.type || 'application/octet-stream' });
+        let file = null;
+        if (fileField && newFile) out[fileField.k] = file = await space.saveFile(await readFileBytes(newFile), { name: newFile.name, type: newFile.type || 'application/octet-stream' });
         else if (fileField && fileCleared) delete out[fileField.k];
-        const id = await space.put(kind, out, existing?.rid);
+        const id = await space.put(kind, out, existing?.rid, file ? [file] : []);
         const madePrivate = out.sensitive?.length && !(data.sensitive || []).length;
         toast(madePrivate ? 'Saved and marked private' : 'Saved');
         appState.hold = false;

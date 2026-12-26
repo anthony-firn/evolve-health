@@ -180,7 +180,13 @@ export class Space {
     return env;
   }
 
-  put(kind, data, rid) { return this.write(kind, data, rid); }
+  /** `files`: saved for this record (saveFile). When the write stored nothing, their chunks are deleted. */
+  async put(kind, data, rid, files = []) {
+    try { return await this.write(kind, data, rid); } catch (err) {
+      if (err?.unwritten) for (const file of files) await this.discardFile(file).catch(() => {});
+      throw err;
+    }
+  }
   remove(rid) { const r = this.records.get(rid); return this.write(r?.kind || 'deleted', null, rid, true); }
 
   get(rid) { const r = this.records.get(rid); return r && !r.del ? r : null; }

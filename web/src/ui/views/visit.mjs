@@ -170,10 +170,7 @@ export async function recorder(app, space, rid) {
           const file = await space.saveFile(audio.bytes, { name, type: audio.type });
           base.recordings = [...(base.recordings || []), { file, duration: Math.round(audio.duration), type: audio.type, markers: audio.markers, consent: { statement: CONSENT, at: new Date().toISOString() }, at: new Date().toISOString() }];
           if (!open()) { await space.discardFile(file); return; } // its chunks would otherwise stay with nothing to open them
-          const id = await space.put('visit', base, existing?.rid).catch(async (err) => {
-            if (err.unwritten) await space.discardFile(file).catch(() => {}); // nothing refers to it, and "Try again" stores another
-            throw err;
-          });
+          const id = await space.put('visit', base, existing?.rid, [file]); // not written: nothing keeps the file, and "Try again" saves another
           if (!open()) return; // locked while it was written: it is saved, but nothing shows over the lock screen
           appState.hold = false;
           toast('Recording saved and encrypted');
